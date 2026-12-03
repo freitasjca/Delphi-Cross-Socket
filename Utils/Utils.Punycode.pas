@@ -1,6 +1,6 @@
 ﻿unit Utils.Punycode;
 
-{$I zLib.Inc}
+{$I zLib.inc}
 
 {
   Punycode: A Bootstring encoding of Unicode
