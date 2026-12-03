@@ -552,6 +552,7 @@ type
     FReady: Boolean;
     FSending: Boolean;
     FCompleted: Boolean;
+    FContinuePending: Boolean;
     FKeepAlive: Boolean;
     FStatusCode: Integer;
   protected
@@ -1814,6 +1815,7 @@ type
       const ASource: TCrossHttpChunkDataFunc;
       const ACallback: TCrossConnectionCallback);
     procedure _SendQueueItem(const AItem: IHttpResponseQueueItem);
+    procedure _SendContinue(const AItem: IHttpResponseQueueItem);
     procedure _FinishQueueItem(const AItem: IHttpResponseQueueItem; const ASuccess: Boolean);
     procedure _NotifyResponseEnd(const ARequest: ICrossHttpRequest;
       const AResponse: ICrossHttpResponse; const ACallback: TCrossConnectionCallback;
@@ -1879,6 +1881,7 @@ type
     FRequestCmdLine: string;
     FContentType: string;
     FRequestBoundary: string;
+    FMultiPartComplete: Boolean;
     FTransferEncoding: string;
     FContentEncoding: string;
     FRequestCookies: string;
@@ -2239,7 +2242,7 @@ type
     FRoot: TRouteNode;
     FLock: IReadWriteLock;
 
-    function CreateSegment(const ASegment: string; const ARouteType: TRouteType): TRouteSegment;
+    class function CreateSegment(const ASegment: string; const ARouteType: TRouteType): TRouteSegment; static;
 
     // 注意: 添加和删除是使用的模式字符串(比如 GET POST GET|POST, /user/:id)
     procedure AddRouterToNode(ANode: TRouteNode; const APathPatternSegments: TArray<string>;
@@ -2249,8 +2252,8 @@ type
     function RemoveRouterFromNode(ANode: TRouteNode; const APathPatternSegments: TArray<string>;
       AIndex: Integer; const AMethodPattern: string): Boolean;
 
-    function GetWildcardValue(const APathSegments: TArray<string>;
-      AIndex: Integer; const AQueryText: string): string;
+    class function GetWildcardValue(const APathSegments: TArray<string>;
+      AIndex: Integer; const AQueryText: string): string; static;
     // 注意: 查找使用的是确定的请求方法和路径(比如 GET POST, /user/123)
     function MatchRouterInNode(ANode: TRouteNode; const APathSegments: TArray<string>;
       AIndex: Integer; const AMethod: string; const ARequest: ICrossHttpRequest;
@@ -2294,7 +2297,8 @@ type
     FSessionIDCookieName: string;
 
     FRouters: TCrossHttpRouterTree;
-    FMiddlewares: TCrossHttpRouterTree;
+    FMiddlewares: TArray<IRouter>;
+    FMiddlewareLock: ILock;
 
     FSessions: ISessions;
     FOnRequestBegin: TCrossHttpRequestBeginEvent;
@@ -2303,6 +2307,7 @@ type
     FOnRequestException: TCrossHttpRequestExceptionEvent;
     FCompressible: Boolean;
     FBodyPolicy: TCrossHttpBodyPolicyEvent;
+    procedure _AddMiddleware(const AMiddleware: IRouter);
   protected
     function GetStoragePath: string;
     function GetAutoDeleteFiles: Boolean;
@@ -2422,6 +2427,10 @@ type
     property OnRequestEnd: TCrossHttpRequestEndEvent read GetOnRequestEnd write SetOnRequestEnd;
     property OnRequestException: TCrossHttpRequestExceptionEvent read GetOnRequestException write SetOnRequestException;
   end;
+
+// 接管已打开的文件流；缓存、Range 和普通 SendFile 共用同一套响应规则。
+procedure SendOpenedHttpFile(const AResponse: ICrossHttpResponse; const AFileName: string;
+  const AModified: TDateTime; AStream: TStream; const ACallback: TCrossConnectionCallback = nil);
 
 implementation
 
@@ -2754,6 +2763,12 @@ begin
   if FResponseQueueClosed or FSendingResponse
     or (ConnectStatus in [csDisconnected, csClosed]) then Exit;
   if (FResponseQueue = nil) or (FResponseQueue.Count = 0) then Exit;
+  if (FResponseQueue.Peek as THttpResponseQueueItem).FContinuePending then
+  begin
+    // 只借出队首的临时发送权；最终响应仍占原位置，可在 100 在途时就绪。
+    FSendingResponse := True;
+    Exit(FResponseQueue.Peek);
+  end;
   if not FResponseQueue.Peek.Ready then Exit;
 
   // 从队列中移除队首, 由调用方的局部接口引用保活后续发送过程
@@ -2841,11 +2856,53 @@ begin
     _SendQueueItem(LItemToSend);
 end;
 
+procedure TCrossHttpConnection._SendContinue(const AItem: IHttpResponseQueueItem);
+var
+  LConnection: ICrossHttpConnection;
+  LFinish: TCrossConnectionCallback;
+  LDone: Integer;
+begin
+  LConnection := Self;
+  LDone := 0;
+  LFinish :=
+    procedure(const AConnection: ICrossConnection; const ASuccess: Boolean)
+    var
+      LNext: IHttpResponseQueueItem;
+    begin
+      if AtomicExchange(LDone, 1) <> 0 then Exit;
+      if not ASuccess then
+      begin
+        // 保持队列占用直到关闭；不能在失败的临时响应后继续写最终响应。
+        LConnection.Close;
+        Exit;
+      end;
+      FResponseQueueLock.Enter;
+      try
+        (AItem as THttpResponseQueueItem).FContinuePending := False;
+        FSendingResponse := False;
+        LNext := _TryDequeueReadyLocked;
+      finally
+        FResponseQueueLock.Leave;
+      end;
+      if LNext <> nil then _SendQueueItem(LNext);
+    end;
+  try
+    LConnection.SendBuf(@CResponse100Continue[1], Length(CResponse100Continue), LFinish);
+  except
+    on E: Exception do LFinish(LConnection, False);
+  end;
+end;
+
 procedure TCrossHttpConnection._SendQueueItem(const AItem: IHttpResponseQueueItem);
 var
   LConnection: ICrossHttpConnection;
   LSender: TCrossConnectionCallback;
 begin
+  if (AItem as THttpResponseQueueItem).FContinuePending then
+  begin
+    _SendContinue(AItem);
+    Exit;
+  end;
   LConnection := Self;
   LSender :=
     procedure(const AConnection: ICrossConnection; const ASuccess: Boolean)
@@ -3012,12 +3069,17 @@ procedure TCrossHttpConnection._OnBodyPolicy(var APreserveEntity: Boolean);
 begin
   if Assigned(FServer.FBodyPolicy) then
     FServer.FBodyPolicy(FRequest, APreserveEntity);
-  if APreserveEntity then FRequestObj.FBodyType := btBinary;
+  if APreserveEntity then
+    FRequestObj.FBodyType := btBinary
+  else if (FRequestObj.FBodyType = btMultiPart) and not FRequestObj.FIsChunked
+    and (FRequestObj.FContentLength <= 0) then
+    (FHttpParser as TCrossHttpParser).Fail(400, 'Incomplete multipart form data.');
 end;
 
 procedure TCrossHttpConnection._OnBodyBegin;
 var
   LMultiPart: THttpMultiPartFormData;
+  LNext: IHttpResponseQueueItem;
 begin
   {$region '创建Body'}
   case FRequestObj.GetBodyType of
@@ -3056,6 +3118,20 @@ begin
       end;
   end;
   {$endregion}
+
+  // 此时解析器已验证 CL/TE、正文上限，且确有正文。客户端可能在等 100 才发送正文。
+  if TStrUtils.SameText(FRequest.Header[HEADER_EXPECT].Trim, '100-continue') then
+  begin
+    FResponseQueueLock.Enter;
+    try
+      if FResponseQueueClosed or (FResponseObj = nil) then Exit;
+      (FResponseObj.FQueueItem as THttpResponseQueueItem).FContinuePending := True;
+      LNext := _TryDequeueReadyLocked;
+    finally
+      FResponseQueueLock.Leave;
+    end;
+    if LNext <> nil then _SendQueueItem(LNext);
+  end;
 end;
 
 procedure TCrossHttpConnection._OnBodyData(const ADataPtr: Pointer;
@@ -3076,11 +3152,12 @@ begin
 
   case FRequestObj.GetBodyType of
     btMultiPart:
-      // 输入可能只是正文的一段，frContinue 不是错误；frFailed 必须传播到 HTTP 失败态，
-      // 否则外层收够 Content-Length 后会把部分表单当成功请求发布。
-      // Fail 中止当前解析，队列/连接收尾负责释放表单，文件删除仍遵循 AutoDeleteFiles。
-      if (FRequestObj.FBody as THttpMultiPartFormData).Decode(ADataPtr, ADataSize) = frFailed then
-        (FHttpParser as TCrossHttpParser).Fail(400, 'Invalid multipart form data.');
+      // 完成后只剩 MIME 尾声，后续分包也不能再成为另一个表单。
+      if not FRequestObj.FMultiPartComplete then
+        case (FRequestObj.FBody as THttpMultiPartFormData).Decode(ADataPtr, ADataSize) of
+          frComplete: FRequestObj.FMultiPartComplete := True;
+          frFailed: (FHttpParser as TCrossHttpParser).Fail(400, 'Invalid multipart form data.');
+        end;
 
     btUrlEncoded, btBinary:
       if (FRequestObj.FRawBody <> nil) then
@@ -3116,6 +3193,11 @@ begin
   if (FRequestObj.FBody = nil) then Exit;
 
   case FRequestObj.GetBodyType of
+    btMultiPart:
+      if not FRequestObj.FMultiPartComplete and
+        not (FRequestObj.FBody as THttpMultiPartFormData).EndsAtClosingBoundary then
+        (FHttpParser as TCrossHttpParser).Fail(400, 'Incomplete multipart form data.');
+
     btUrlEncoded:
       begin
         if (FRequestObj.FRawBody = nil) then Exit;
@@ -3164,7 +3246,6 @@ procedure TCrossHttpConnection._OnHeaderData(const ADataPtr: Pointer;
   const ADataSize: Integer);
 var
   LParsed: Boolean;
-  LExpect: string;
 begin
   // ParseHeader 内部已用 try/except 将各类解析异常转为 Result := False,
   // 这里仍再加一层护栏, 防止以后修改 ParseHeader 时遗漏局部 try/except
@@ -3184,24 +3265,6 @@ begin
     (FHttpParser as TCrossHttpParser).Fail(400, 'Invalid request header.');
   end;
 
-  // RFC 7231 §5.1.1: Expect: 100-continue 支持
-  //
-  // 协议流程:
-  //   客户端发送 header (含 Expect: 100-continue) →
-  //   服务器在此处发送 100 Continue (临时响应, 不走响应队列) →
-  //   Parser 继续接收 body (_OnBodyBegin → _OnBodyData → _OnBodyEnd) →
-  //   _OnParseSuccess → DoOnRequest 正常处理路由/中间件 →
-  //   最终发送正式响应 (200/404/500 等)
-  //
-  // 注意:
-  //   100 Continue 只是一个协议层 "请继续" 信号, 不代表服务器接受该请求.
-  //   当前实现不在此阶段做认证/校验, 意味着即使后续 DoOnRequest 返回 401,
-  //   客户端也已发送完整 body. 对于大多数客户端, 不带 Expect 头时的行为
-  //   也是如此 (body 总会随 header 一起发送), 所以无实际功能损失.
-  // SendBuf 是非阻塞操作, 在 _LockRecv 内调用安全.
-  LExpect := FRequest.Header[HEADER_EXPECT];
-  if TStrUtils.SameText(LExpect.Trim, '100-continue') then
-    Self.SendBuf(@CResponse100Continue[1], Length(CResponse100Continue), nil);
 end;
 
 procedure TCrossHttpConnection._OnParseBegin;
@@ -3745,7 +3808,7 @@ begin
   inherited;
 end;
 
-function TCrossHttpRouterTree.CreateSegment(const ASegment: string;
+class function TCrossHttpRouterTree.CreateSegment(const ASegment: string;
   const ARouteType: TRouteType): TRouteSegment;
 var
   LPattern: string;
@@ -3952,7 +4015,7 @@ begin
   end;
 end;
 
-function TCrossHttpRouterTree.GetWildcardValue(
+class function TCrossHttpRouterTree.GetWildcardValue(
   const APathSegments: TArray<string>; AIndex: Integer;
   const AQueryText: string): string;
 begin
@@ -4152,6 +4215,89 @@ begin
   end;
 end;
 
+// 每次 Use 独占一个注册项；普通路由仍由路由树选择最具体的一个。
+type
+  TMiddleware = class(TRouter)
+  private
+    FSegments: TObjectList<TRouteSegment>;
+    FPathKey: string;
+  public
+    constructor Create(const AMethod, APath: string);
+    destructor Destroy; override;
+    function Matches(const APath: TArray<string>; const ARequest: ICrossHttpRequest): Boolean;
+  end;
+
+constructor TMiddleware.Create(const AMethod, APath: string);
+var
+  LParts: TArray<string>;
+  LPart: string;
+begin
+  inherited Create(AMethod);
+  LParts := TCrossHttpRouterTree.ParsePath(APath);
+  FPathKey := string.Join('/', LParts);
+  FSegments := TObjectList<TRouteSegment>.Create(True);
+  for LPart in LParts do
+    FSegments.Add(TCrossHttpRouterTree.CreateSegment(LPart, GetPatternType(LPart)));
+end;
+
+destructor TMiddleware.Destroy;
+begin
+  FSegments.Free;
+  inherited;
+end;
+
+function TMiddleware.Matches(const APath: TArray<string>; const ARequest: ICrossHttpRequest): Boolean;
+var
+  I, J, LCount: Integer;
+  LWildcard: Boolean;
+  LSegment: TRouteSegment;
+  LRegex: IRegEx;
+  LCaptures: TArray<IRegEx>;
+begin
+  Result := False;
+  case GetRouteType of
+    rtStatic: if not SameText(GetMethodPattern, ARequest.Method) then Exit;
+    rtRegex:
+      begin
+        LRegex := GetRegEx;
+        LRegex.Subject := ARequest.Method;
+        if not LRegex.Match then Exit;
+      end;
+  end;
+
+  LCount := FSegments.Count;
+  LWildcard := (LCount > 0) and (FSegments[LCount - 1].RouteType = rtWildcard);
+  if LWildcard then Dec(LCount);
+  if (Length(APath) < LCount) or (not LWildcard and (Length(APath) <> LCount)) then Exit;
+  for I := 0 to LCount - 1 do
+  begin
+    LSegment := FSegments[I];
+    case LSegment.RouteType of
+      rtWildcard: Exit;
+      rtStatic: if not SameText(LSegment.Original, APath[I]) then Exit;
+      rtRegex:
+        begin
+          LRegex := CreateRouterRegEx(LSegment.Pattern);
+          LRegex.Subject := APath[I];
+          if not LRegex.Match then Exit;
+          if Length(LSegment.Params) > 0 then
+          begin
+            if LCaptures = nil then SetLength(LCaptures, LCount);
+            LCaptures[I] := LRegex;
+          end;
+        end;
+    end;
+  end;
+  // 整个路径匹配后才发布捕获，下一段或请求方法不匹配时不污染 Params。
+  for I := 0 to High(LCaptures) do
+    if LCaptures[I] <> nil then
+      for J := 0 to High(FSegments[I].Params) do
+        ARequest.Params[FSegments[I].Params[J].Name] := LCaptures[I].Groups[J + 1];
+  if LWildcard then
+    ARequest.Params[WILDCARD_CHAR] := TCrossHttpRouterTree.GetWildcardValue(APath, LCount, ARequest.QueryText);
+  Result := True;
+end;
+
 { TCrossHttpServer }
 
 function TCrossHttpServer.All(const APath: string;
@@ -4171,7 +4317,7 @@ begin
   inherited Create(AIoThreads, ASsl);
 
   FRouters := TCrossHttpRouterTree.Create;
-  FMiddlewares := TCrossHttpRouterTree.Create;
+  FMiddlewareLock := TLock.Create;
 
   Port := 80;
   Addr := '';
@@ -4200,7 +4346,7 @@ begin
   Stop;
 
   FreeAndNil(FRouters);
-  FreeAndNil(FMiddlewares);
+  FMiddlewares := nil;
 
   inherited Destroy;
 end;
@@ -4254,6 +4400,7 @@ var
   LPathSegments: TArray<string>;
   LHandled: Boolean;
   LRouter: IRouter;
+  LMiddlewares: TArray<IRouter>;
 begin
   // 显式接收来自 _OnParseSuccess 的 request/response, 不再读取连接字段,
   // 避免与 _FinishQueueItem 等异步线程构成 race
@@ -4279,18 +4426,19 @@ begin
     LPathSegments := TCrossHttpRouterTree.ParsePath(LRequest.Path);
 
     {$region '中间件'}
-    // 执行匹配的中间件
-    if FMiddlewares.MatchRouter(LPathSegments, LRequest, LRouter) then
-    begin
-      // 中间件通常用于请求的预处理
-      // 所以默认将 LHandled 置为 False, 以保证后续路由能被执行
-      // 除非用户在中间件中明确指定了 LHandled := True, 表明该请求无需后续路由响应了
-      LHandled := False;
-      LRouter.Execute(LRequest, LResponse, LHandled);
-
-      // 如果已经发送了数据, 则后续的事件和路由响应都不需要执行了
-      if LHandled or LResponse.Sent then Exit;
+    // 数组只在注册变动时复制。回调在锁外，可清除或重新注册中间件。
+    FMiddlewareLock.Enter;
+    try
+      LMiddlewares := FMiddlewares;
+    finally
+      FMiddlewareLock.Leave;
     end;
+    for LRouter in LMiddlewares do
+      if (LRouter as TMiddleware).Matches(LPathSegments, LRequest) then
+      begin
+        LRouter.Execute(LRequest, LResponse, LHandled);
+        if LHandled or LResponse.Sent then Exit;
+      end;
     {$endregion}
 
     {$region '路由'}
@@ -4577,8 +4725,30 @@ end;
 
 function TCrossHttpServer.RemoveMiddleware(const AMethod,
   APath: string): ICrossHttpServer;
+var
+  LPathKey: string;
+  LPrevious, LKept: TArray<IRouter>;
+  LRouter: IRouter;
+  I: Integer;
 begin
-  FMiddlewares.RemoveRouter(AMethod, APath);
+  LPathKey := string.Join('/', TCrossHttpRouterTree.ParsePath(APath));
+  FMiddlewareLock.Enter;
+  try
+    LPrevious := FMiddlewares;
+    SetLength(LKept, Length(LPrevious));
+    I := 0;
+    for LRouter in LPrevious do
+      if not (SameText(LRouter.MethodPattern, AMethod) and
+        SameText((LRouter as TMiddleware).FPathKey, LPathKey)) then
+      begin
+        LKept[I] := LRouter;
+        Inc(I);
+      end;
+    SetLength(LKept, I);
+    FMiddlewares := LKept;
+  finally
+    FMiddlewareLock.Leave;
+  end;
   Result := Self;
 end;
 
@@ -4589,8 +4759,17 @@ begin
 end;
 
 function TCrossHttpServer.ClearMiddlewares: ICrossHttpServer;
+var
+  LPrevious: TArray<IRouter>;
 begin
-  FMiddlewares.Clear;
+  FMiddlewareLock.Enter;
+  try
+    LPrevious := FMiddlewares;
+    FMiddlewares := nil;
+  finally
+    FMiddlewareLock.Leave;
+  end;
+  LPrevious := nil;
   Result := Self;
 end;
 
@@ -4617,6 +4796,21 @@ begin
   inherited LogicReceived(AConnection, ABuf, ALen);
 end;
 
+procedure TCrossHttpServer._AddMiddleware(const AMiddleware: IRouter);
+var
+  LItems: TArray<IRouter>;
+begin
+  FMiddlewareLock.Enter;
+  try
+    LItems := Copy(FMiddlewares);
+    SetLength(LItems, Length(LItems) + 1);
+    LItems[High(LItems)] := AMiddleware;
+    FMiddlewares := LItems;
+  finally
+    FMiddlewareLock.Leave;
+  end;
+end;
+
 function TCrossHttpServer.Use(
   const AMiddlewareMethod: TCrossHttpRouterMethod): ICrossHttpServer;
 begin
@@ -4631,15 +4825,23 @@ end;
 
 function TCrossHttpServer.Use(const AMethod, APath: string;
   const AMiddlewareMethod: TCrossHttpRouterMethod): ICrossHttpServer;
+var
+  LRouter: IRouter;
 begin
-  FMiddlewares.AddRouter(AMethod, APath, AMiddlewareMethod);
+  LRouter := TMiddleware.Create(AMethod, APath);
+  LRouter.AddRouterProc(AMiddlewareMethod);
+  _AddMiddleware(LRouter);
   Result := Self;
 end;
 
 function TCrossHttpServer.Use(const AMethod, APath: string;
   const AMiddlewareProc: TCrossHttpRouterProc): ICrossHttpServer;
+var
+  LRouter: IRouter;
 begin
-  FMiddlewares.AddRouter(AMethod, APath, AMiddlewareProc);
+  LRouter := TMiddleware.Create(AMethod, APath);
+  LRouter.AddRouterProc(AMiddlewareProc);
+  _AddMiddleware(LRouter);
   Result := Self;
 end;
 
@@ -4953,14 +5155,102 @@ begin
   end;
 end;
 
+function _HostRegChar(C: Char): Boolean; inline;
+begin
+  Result := CharInSet(C, ['a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~',
+    '!', '$', '&', '''', '(', ')', '*', '+', ';', '=']);
+end;
+
+function _HostHex(C: Char): Boolean; inline;
+begin
+  Result := CharInSet(C, ['0'..'9', 'a'..'f', 'A'..'F']);
+end;
+
+function _ValidHostLiteral(const AHost: string): Boolean;
+const
+  // Windows、Linux 和 BSD 的 getaddrinfo 数字地址标志；禁止 DNS 查询。
+  NUMERIC_HOST = 4;
+var
+  I: Integer;
+  LHints: TRawAddrInfo;
+  LInfo: PRawAddrInfo;
+begin
+  if Length(AHost) < 2 then Exit(False);
+  if CharInSet(AHost[1], ['v', 'V']) then
+  begin
+    I := 2;
+    while (I <= Length(AHost)) and _HostHex(AHost[I]) do Inc(I);
+    if (I = 2) or (I >= Length(AHost)) or (AHost[I] <> '.') then Exit(False);
+    for I := I + 1 to Length(AHost) do
+      if not (_HostRegChar(AHost[I]) or (AHost[I] = ':')) then Exit(False);
+    Exit(True);
+  end;
+  if Pos(':', AHost) = 0 then Exit(False);
+  for I := 1 to Length(AHost) do
+    if not (_HostHex(AHost[I]) or CharInSet(AHost[I], [':', '.'])) then Exit(False);
+  FillChar(LHints, SizeOf(LHints), 0);
+  LHints.ai_flags := NUMERIC_HOST;
+  LInfo := TSocketAPI.GetAddrInfo(AHost, '', LHints);
+  Result := LInfo <> nil;
+  if Result then TSocketAPI.FreeAddrInfo(LInfo);
+end;
+
+function _ParseRequestHost(const AValue: string; const ADefaultPort: Word;
+  out AHost: string; out APort: Word): Boolean;
+var
+  I, LPort: Integer;
+begin
+  Result := False;
+  if AValue = '' then Exit;
+  if AValue[1] = '[' then
+  begin
+    I := Pos(']', AValue);
+    if I = 0 then Exit;
+    AHost := Copy(AValue, 2, I - 2);
+    if not _ValidHostLiteral(AHost) then Exit;
+    Inc(I);
+  end else
+  begin
+    I := 1;
+    while (I <= Length(AValue)) and (AValue[I] <> ':') do
+    begin
+      if AValue[I] = '%' then
+      begin
+        if (Length(AValue) - I < 2) or not _HostHex(AValue[I + 1]) or not _HostHex(AValue[I + 2]) then Exit;
+        Inc(I, 2);
+      end else
+      if not _HostRegChar(AValue[I]) then Exit;
+      Inc(I);
+    end;
+    if I = 1 then Exit;
+    AHost := Copy(AValue, 1, I - 1);
+  end;
+  APort := ADefaultPort;
+  if I <= Length(AValue) then
+  begin
+    if AValue[I] <> ':' then Exit;
+    Inc(I);
+    if I > Length(AValue) then Exit(True);
+    LPort := 0;
+    while I <= Length(AValue) do
+    begin
+      if not CharInSet(AValue[I], ['0'..'9']) then Exit;
+      LPort := LPort * 10 + Ord(AValue[I]) - Ord('0');
+      if LPort > High(Word) then Exit;
+      Inc(I);
+    end;
+    APort := Word(LPort);
+  end;
+  Result := True;
+end;
+
 function TCrossHttpRequest.ParseHeader(const ADataPtr: Pointer;
   const ADataSize: Integer): Boolean;
 var
-  LPortStr, LName, LValue: string;
-  LCookieValues, LCLValues: TArray<string>;
+  LName, LValue: string;
+  LCookieValues, LCLValues, LHosts: TArray<string>;
   LFirstCL: string;
   I, J, K, LLineEnd, LTargetStart, LTargetEnd, LQueryStart, LStart: Integer;
-  LPortInt: Integer;
   P: PByte;
 begin
   Assert(Self <> nil, 'FRequest is nil');
@@ -5093,44 +5383,19 @@ begin
     end else
       FContentLength := -1;
 
-    // IPv4: 192.168.1.100:8080
-    //       192.168.1.100
-    // IPv6: [fc00::20:80:5:2]:8080
-    //       [fc00::20:80:5:2]
-    FRequestHost := FHeader[HEADER_HOST];
-    LPortStr := '';
-
-    J := FRequestHost.IndexOf(']');
-    if (J >= 0) then
+    // RFC 9112 §3.2：HTTP/1.1 要求 Host，同名字段不能被合并或只使用第一项。
+    FHostPort := GetConnection.Server.Port;
+    if FHeader.GetHeaderValues(HEADER_HOST, LHosts) then
     begin
-      FHostName := FRequestHost.Substring(1, J - 1);
-      J := FRequestHost.IndexOf(':', J);
-      if (J >= 0) then
-        LPortStr := FRequestHost.Substring(J + 1);
-    end else
-    begin
-      J := FRequestHost.IndexOf(':');
-      if (J >= 0) then
+      if Length(LHosts) <> 1 then Exit(False);
+      FRequestHost := LHosts[0];
+      if FRequestHost = '' then
       begin
-        FHostName := FRequestHost.Substring(0, J);
-        LPortStr := FRequestHost.Substring(J + 1);
+        if (FHttpVerNum = 11) and (FRawPathAndQuery <> '*') then Exit(False);
       end else
-        FHostName := FRequestHost;
-    end;
-    // RFC 7230 §5.4: Host 头中 port 必须是十进制数字. 这里用 TryStrToInt
-    // 避免 ToInteger 在畸形输入 (如 "abc"、超出 Int32 范围) 时抛 EConvertError;
-    // 超出 Word (0..65535) 范围亦视为非法 port, 不静默截断高位
-    if (LPortStr <> '') then
-    begin
-      if not TryStrToInt(LPortStr, LPortInt)
-        or (LPortInt < 0) or (LPortInt > High(Word)) then
-      begin
-        _Log('Invalid port:%s', [LPortStr]);
-        Exit(False);
-      end;
-      FHostPort := Word(LPortInt);
+      if not _ParseRequestHost(FRequestHost, GetConnection.Server.Port, FHostName, FHostPort) then Exit(False);
     end else
-      FHostPort := GetConnection.Server.Port;
+    if FHttpVerNum = 11 then Exit(False);
 
     FRequestConnection := FHeader[HEADER_CONNECTION];
     // 合并所有同名字段的 token；close 优先于 keep-alive，包括 HTTP/1.0。
@@ -5536,11 +5801,7 @@ procedure TCrossHttpResponse.SendFile(const AFileName: string;
   const ACallback: TCrossConnectionCallback);
 var
   LStream: TStream;
-  LLastModified: TDateTime;
-  LRequest: TCrossHttpRequest;
-  LLastModifiedStr, LETag: string;
-  LRangeStr: string;
-  LRangeBegin, LRangeEnd, LOffset, LCount, LFileSize: Int64;
+  LModified: TDateTime;
 begin
   if not FileExists(AFileName) then
   begin
@@ -5548,99 +5809,105 @@ begin
     SendStatus(404, ACallback);
     Exit;
   end;
-
-  if (GetContentType = '') then
-    SetContentType(TCrossHttpUtils.GetFileMIMEType(AFileName));
-
   try
-    // 根据请求头中的时间戳决定是否需要发送文件数据
-    // 当请求头中的时间戳与文件时间一致时, 浏览器会自动从本地加载文件数据
-    // 服务端无需发送文件数据
-    LRequest := GetRequest as TCrossHttpRequest;
-    LLastModified := TFileUtils.GetLastWriteTime(AFileName);
-
-    if (LRequest.IfModifiedSince > 0) and (LRequest.IfModifiedSince >= (LLastModified - (1 / SecsPerDay))) then
-    begin
-      // 304不要带任何body数据, 否则部分浏览器会报告无效的RESPONSE
-      SendStatus(304, '', ACallback);
-      Exit;
-    end;
-
-    LLastModifiedStr := TCrossHttpUtils.RFC1123_DateToStr(LLastModified);
-
-    LETag := '"' + TUtils.BytesToHex(THashMD5.GetHashBytes(
-      ExtractFileName(AFileName) + LLastModifiedStr)) + '"';
-    if (LRequest.IfNoneMatch = LETag) then
-    begin
-      // 304不要带任何body数据, 否则部分浏览器会报告无效的RESPONSE
-      SendStatus(304, '', ACallback);
-      Exit;
-    end;
-
+    LModified := TFileUtils.GetLastWriteTime(AFileName);
     LStream := TFileUtils.OpenRead(AFileName, fmShareDenyNone);
   except
-    on e: Exception do
+    on E: Exception do
     begin
       FHeader.Remove(HEADER_CONTENT_DISPOSITION);
-      SendStatus(404, TStrUtils.Format('%s, %s', [e.ClassName, e.Message]), ACallback);
+      SendStatus(404, TStrUtils.Format('%s, %s', [E.ClassName, E.Message]), ACallback);
       Exit;
     end;
   end;
+  SendOpenedHttpFile(Self, AFileName, LModified, LStream, ACallback);
+end;
 
-  LFileSize := LStream.Size;
-
-  // 在响应头中加入文件时间戳
-  // 浏览器会根据该时间戳决定是否从本地缓存中直接加载数据
-  FHeader[HEADER_LAST_MODIFIED] := LLastModifiedStr;
-  FHeader[HEADER_ETAG] := LETag;
-
-  // 告诉浏览器支持分块传输
-  FHeader[HEADER_ACCEPT_RANGES] := 'bytes';
-
-  // Range 请求处理 (RFC 7233 §3.1)
-  // 仅当 Range 头存在且 If-Range 校验通过 (无 If-Range 或 If-Range == ETag) 时才走分块逻辑.
-  // If-Range 不匹配时, RFC 7233 §3.2 要求回退为完整 200 响应.
-  LRangeStr := LRequest.Range;
-  if (LRangeStr <> '')
-    and ((LRequest.IfRange = '') or (LRequest.IfRange = LETag)) then
-  begin
-    if not TCrossHttpUtils.ParseSingleByteRange(LRangeStr, LFileSize, LRangeBegin, LRangeEnd) then
+procedure SendOpenedHttpFile(const AResponse: ICrossHttpResponse; const AFileName: string;
+  const AModified: TDateTime; AStream: TStream; const ACallback: TCrossConnectionCallback);
+var
+  LStream: TStream;
+  LRequest: ICrossHttpRequest;
+  LLastModifiedStr, LETag, LRangeStr: string;
+  LRangeBegin, LRangeEnd, LOffset, LCount, LFileSize: Int64;
+begin
+  LStream := AStream;
+  try
+    if AResponse.ContentType = '' then
+      AResponse.ContentType := TCrossHttpUtils.GetFileMIMEType(AFileName);
+    LRequest := AResponse.Request;
+    if (LRequest.IfModifiedSince > 0) and (LRequest.IfModifiedSince >= (AModified - (1 / SecsPerDay))) then
     begin
-      // 不可满足的 Range -> 416 Range Not Satisfiable (RFC 7233 §4.4)
-      // 必须返回 Content-Range: bytes */<size> 告知客户端实际资源大小.
       FreeAndNil(LStream);
-      FHeader.Remove(HEADER_CONTENT_DISPOSITION);
-      FHeader[HEADER_CONTENT_RANGE] := TStrUtils.Format('bytes */%d', [LFileSize]);
-      SendStatus(416, ACallback);
+      AResponse.SendStatus(304, '', ACallback);
       Exit;
     end;
-
-    LOffset := LRangeBegin;
-    LCount := LRangeEnd - LRangeBegin + 1;
-
-    // 返回分块信息
-    // Content-Range: bytes <start>-<end>/<size>
-    FHeader[HEADER_CONTENT_RANGE] := TStrUtils.Format('bytes %d-%d/%d',
-      [LRangeBegin, LRangeEnd, LFileSize]);
-
-    // 断点续传需要返回206状态码, 而不是200
-    FStatusCode := 206;
-  end else
-  begin
-    LOffset := 0;
-    LCount := LFileSize;
-  end;
-
-  // 206 Range 响应禁止压缩：Content-Range 描述的是原始字节偏移，
-  // 压缩后字节与范围不对应，会导致断点续传客户端数据错乱 (RFC 7233)
-  SendNoCompress(LStream, LOffset, LCount,
-    procedure(const AConnection: ICrossConnection; const ASuccess: Boolean)
+    LLastModifiedStr := TCrossHttpUtils.RFC1123_DateToStr(AModified);
+    LETag := '"' + TUtils.BytesToHex(THashMD5.GetHashBytes(ExtractFileName(AFileName) + LLastModifiedStr)) + '"';
+    if LRequest.IfNoneMatch = LETag then
     begin
       FreeAndNil(LStream);
+      AResponse.SendStatus(304, '', ACallback);
+      Exit;
+    end;
+    LFileSize := LStream.Size;
 
-      if Assigned(ACallback) then
-        ACallback(AConnection, ASuccess);
-    end);
+    // 在响应头中加入文件时间戳
+    // 浏览器会根据该时间戳决定是否从本地缓存中直接加载数据
+    AResponse.Header[HEADER_LAST_MODIFIED] := LLastModifiedStr;
+    AResponse.Header[HEADER_ETAG] := LETag;
+
+    // 告诉浏览器支持分块传输
+    AResponse.Header[HEADER_ACCEPT_RANGES] := 'bytes';
+
+    // Range 请求处理 (RFC 7233 §3.1)
+    // 仅当 Range 头存在且 If-Range 校验通过 (无 If-Range 或 If-Range == ETag) 时才走分块逻辑.
+    // If-Range 不匹配时, RFC 7233 §3.2 要求回退为完整 200 响应.
+    LRangeStr := LRequest.Range;
+    if (LRangeStr <> '')
+      and ((LRequest.IfRange = '') or (LRequest.IfRange = LETag)) then
+    begin
+      if not TCrossHttpUtils.ParseSingleByteRange(LRangeStr, LFileSize, LRangeBegin, LRangeEnd) then
+      begin
+        // 不可满足的 Range -> 416 Range Not Satisfiable (RFC 7233 §4.4)
+        // 必须返回 Content-Range: bytes */<size> 告知客户端实际资源大小.
+        FreeAndNil(LStream);
+        AResponse.Header.Remove(HEADER_CONTENT_DISPOSITION);
+        AResponse.Header[HEADER_CONTENT_RANGE] := TStrUtils.Format('bytes */%d', [LFileSize]);
+        AResponse.SendStatus(416, ACallback);
+        Exit;
+      end;
+
+      LOffset := LRangeBegin;
+      LCount := LRangeEnd - LRangeBegin + 1;
+
+      // 返回分块信息
+      // Content-Range: bytes <start>-<end>/<size>
+      AResponse.Header[HEADER_CONTENT_RANGE] := TStrUtils.Format('bytes %d-%d/%d',
+        [LRangeBegin, LRangeEnd, LFileSize]);
+
+      // 断点续传需要返回206状态码, 而不是200
+      AResponse.StatusCode := 206;
+    end else
+    begin
+      LOffset := 0;
+      LCount := LFileSize;
+    end;
+
+    // 206 Range 响应禁止压缩：Content-Range 描述的是原始字节偏移，
+    // 压缩后字节与范围不对应，会导致断点续传客户端数据错乱 (RFC 7233)
+    AResponse.SendNoCompress(LStream, LOffset, LCount,
+      procedure(const AConnection: ICrossConnection; const ASuccess: Boolean)
+      begin
+        FreeAndNil(LStream);
+
+        if Assigned(ACallback) then
+          ACallback(AConnection, ASuccess);
+      end);
+  except
+    FreeAndNil(LStream);
+    raise;
+  end;
 end;
 
 procedure TCrossHttpResponse.SetContentType(const Value: string);

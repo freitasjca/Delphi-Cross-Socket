@@ -755,6 +755,7 @@ type
     function _TakeConnectCallback: TCrossConnectionCallback;
     function _TakeConnectOp: IInterface;
     procedure _Close;
+    procedure _CloseSocket;
   protected
     procedure _LockRecv; inline;
     procedure _UnlockRecv; inline;
@@ -2154,9 +2155,14 @@ begin
   {$region '本地地址信息'}
   FillChar(LAddr, SizeOf(TRawSockAddrIn), 0);
   LAddr.AddrLen := SizeOf(LAddr.Addr6);
-  if (TSocketAPI.GetSockName(FSocket, @LAddr.Addr, LAddr.AddrLen) = 0) then
-    TSocketAPI.ExtractAddrInfo(@LAddr.Addr, LAddr.AddrLen,
-      FLocalAddr, FLocalPort);
+  _Lock;
+  try
+    if (FSocket = INVALID_SOCKET) or
+      (TSocketAPI.GetSockName(FSocket, @LAddr.Addr, LAddr.AddrLen) <> 0) then Exit;
+    TSocketAPI.ExtractAddrInfo(@LAddr.Addr, LAddr.AddrLen, FLocalAddr, FLocalPort);
+  finally
+    _Unlock;
+  end;
   {$endregion}
 end;
 
@@ -2293,11 +2299,7 @@ begin
         InternalClose;
       finally
         // 派生类的清理或用户回调异常也不能泄漏句柄。
-        if FSocket <> INVALID_SOCKET then
-        begin
-          TSocketAPI.CloseSocket(FSocket);
-          FSocket := INVALID_SOCKET;
-        end;
+        if FSocket <> INVALID_SOCKET then _CloseSocket;
       end;
     end;
   end;
@@ -2418,7 +2420,12 @@ begin
     if TConnectStatus(LStatus) in [csDisconnected, csClosed] then Exit;
   until AtomicCmpExchange(FConnectStatus, Integer(csDisconnected), LStatus) = LStatus;
 
-  TSocketAPI.Shutdown(FSocket, 2);
+  _Lock;
+  try
+    if FSocket <> INVALID_SOCKET then TSocketAPI.Shutdown(FSocket, 2);
+  finally
+    _Unlock;
+  end;
 end;
 
 function TCrossConnectionBase.GetConnectStatus: TConnectStatus;
@@ -2466,12 +2473,26 @@ begin
   Result := UID_CONNECTION;
 end;
 
+procedure TCrossConnectionBase._CloseSocket;
+var
+  LSocket: TSocket;
+begin
+  // 原生调用取得的句柄在解锁前始终有效；取走句柄后才允许系统复用它。
+  _Lock;
+  try
+    LSocket := FSocket;
+    FSocket := INVALID_SOCKET;
+  finally
+    _Unlock;
+  end;
+  if LSocket <> INVALID_SOCKET then TSocketAPI.CloseSocket(LSocket);
+end;
+
 procedure TCrossConnectionBase.InternalClose;
 var
   LConnectCb: TCrossConnectionCallback;
 begin
-  TSocketAPI.CloseSocket(FSocket);
-  FSocket := INVALID_SOCKET;
+  _CloseSocket;
 
   _TakeConnectOp;
   LConnectCb := _TakeConnectCallback();
@@ -2568,6 +2589,17 @@ procedure TCrossConnectionBase.SendBytes(const ABytes: TBytes;
 var
   LBytes: TBytes;
 begin
+  if (AOffset < 0) or (ACount < 0) or (Int64(AOffset) + ACount > Length(ABytes)) then
+  begin
+    _CallConnectionCallback(ACallback, Self, False);
+    Exit;
+  end;
+  if ACount = 0 then
+  begin
+    SendBuf(Pointer(nil), 0, ACallback);
+    Exit;
+  end;
+
   // 增加引用计数
   // 由于 SendBuf 的 ABuffer 参数是直接传递的内存地址
   // 所以并不会增加 ABytes 的引用计数, 这里为了保证发送过程中数据的有效性
@@ -2595,15 +2627,27 @@ procedure TCrossConnectionBase.SendStream(const AStream: TStream;
 var
   LBuffer: TBytes;
   LSender: TCrossConnectionCallback;
+  LPosition, LSize: Int64;
 begin
+  if AStream = nil then
+  begin
+    _CallConnectionCallback(ACallback, Self, False);
+    Exit;
+  end;
   if (AStream is TBytesStream) then
   begin
-    SendBytes(
-      TBytesStream(AStream).Bytes,
-      TBytesStream(AStream).Position,
-      TBytesStream(AStream).Size - TBytesStream(AStream).Position,
-      ACallback);
-    Exit;
+    LPosition := AStream.Position;
+    LSize := AStream.Size;
+    if (LPosition < 0) or (LSize < LPosition) then
+    begin
+      _CallConnectionCallback(ACallback, Self, False);
+      Exit;
+    end;
+    if (LPosition <= High(Integer)) and (LSize - LPosition <= High(Integer)) then
+    begin
+      SendBytes(TBytesStream(AStream).Bytes, Integer(LPosition), Integer(LSize - LPosition), ACallback);
+      Exit;
+    end;
   end;
 
   SetLength(LBuffer, SND_BUF_SIZE);
@@ -2611,37 +2655,36 @@ begin
   LSender :=
     procedure(const AConnection: ICrossConnection; const ASuccess: Boolean)
     var
-      LData: Pointer;
       LCount: Integer;
     begin
-      if not ASuccess then
+      LCount := -1;
+      if ASuccess then
       begin
-        LSender := nil;
-        LBuffer := nil;
-
-        if Assigned(ACallback) then
-          ACallback(AConnection, False);
-
-        AConnection.Close;
-
+        try
+          // 使用 Longint 重载，兼容仅覆盖该签名的自定义流。
+          LCount := AStream.Read(LBuffer[0], SND_BUF_SIZE);
+        except
+          on E: Exception do
+          begin
+            LCount := -1;
+            _LogException('SendStream.Read', E);
+          end;
+        end;
+      end;
+      if (LCount > 0) and (LCount <= Length(LBuffer)) then
+      begin
+        (AConnection as TCrossConnectionBase).SendBuf(@LBuffer[0], LCount, LSender);
         Exit;
       end;
 
-      LData := @LBuffer[0];
-      LCount := AStream.Read(LBuffer[0], SND_BUF_SIZE);
-
-      if (LData = nil) or (LCount <= 0) then
-      begin
-        LSender := nil;
-        LBuffer := nil;
-
-        if Assigned(ACallback) then
-          ACallback(AConnection, True);
-
-        Exit;
+      // 读取异常和发送失败共用终态，先解开闭包自引用，再通知调用者。
+      LSender := nil;
+      LBuffer := nil;
+      try
+        if Assigned(ACallback) then ACallback(AConnection, LCount = 0);
+      finally
+        if LCount <> 0 then AConnection.Close;
       end;
-
-      (AConnection as TCrossConnectionBase).SendBuf(LData, LCount, LSender);
     end;
 
   LSender(Self, True);
@@ -2656,8 +2699,14 @@ begin
   {$region '远端地址信息'}
   FillChar(LAddr, SizeOf(TRawSockAddrIn), 0);
   LAddr.AddrLen := SizeOf(LAddr.Addr6);
-  if (TSocketAPI.GetPeerName(FSocket, @LAddr.Addr, LAddr.AddrLen) = 0) then
+  _Lock;
+  try
+    if (FSocket = INVALID_SOCKET) or
+      (TSocketAPI.GetPeerName(FSocket, @LAddr.Addr, LAddr.AddrLen) <> 0) then Exit;
     TSocketAPI.ExtractAddrInfo(@LAddr.Addr, LAddr.AddrLen, FPeerAddr, FPeerPort);
+  finally
+    _Unlock;
+  end;
   {$endregion}
 end;
 

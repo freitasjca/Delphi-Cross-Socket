@@ -674,6 +674,8 @@ type
     /// </summary>
     {$ENDREGION}
     procedure InitWithBoundary(const ABoundary: string);
+    // Decode 仍为 frContinue 时，仅在外层已确定 EOF 后判断无尾部 CRLF 的结束行。
+    function EndsAtClosingBoundary: Boolean;
 
     {$REGION 'Documentation'}
     /// <summary>
@@ -1665,6 +1667,7 @@ function _GetControlHeaderKind(const AName: string): TControlHeaderKind;
 begin
   Result := chkAscii;
   case Length(AName) of
+    4: if _SameAsciiHeaderName(AName, 'host') then Exit;
     6: if _SameAsciiHeaderName(AName, 'expect') then Exit(chkQuotedText);
     7: if _SameAsciiHeaderName(AName, 'upgrade') then Exit;
     10: if _SameAsciiHeaderName(AName, 'connection') then Exit;
@@ -2853,6 +2856,11 @@ begin
   Result := nil;
 end;
 
+function THttpMultiPartFormData.EndsAtClosingBoundary: Boolean;
+begin
+  Result := (FDecodeState = dsDetect) and (FPostBoundaryState = pbsEnd2);
+end;
+
 procedure THttpMultiPartFormData.InitWithBoundary(const ABoundary: string);
 begin
   // Decode 返回 frFailed 后, 调用方应调用 InitWithBoundary 重用实例;
@@ -3070,6 +3078,8 @@ begin
             pbsEnd2:
               if (C = 13) then          // '\r'
                 FPostBoundaryState := pbsEnd3
+              else if (C = 32) or (C = 9) then
+                { 结束分隔行允许尾随 SP/HTAB }
               else
               begin
                 AConsumed := I + 1;
