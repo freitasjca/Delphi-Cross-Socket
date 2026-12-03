@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -39,7 +40,13 @@ unit CnWideStrings;
 * 开发平台：WinXP SP3 + Delphi 5.0
 * 兼容测试：
 * 本 地 化：该单元中的字符串均符合本地化处理方式
-* 修改记录：2026.06.11 V1.4
+* 修改记录：2026.10.21 V1.6
+*               CalcUtf8Length* 系列改为按码点计算，UTF-16 代理对（U+10000 以上）算 4
+*               字节而非 6，与 InternalUnicodeToUtf8/CnUtf8EncodeWideString 保持一致
+*           2026.10.17 V1.5
+*               InternalUtf8ToUnicode 畸形/截断序列改为输出 U+FFFD 替换字符并继续解码，不再整串失败返回空
+*               GetByteWidthFromUtf8 校验续接字节，截断/非法序列不再越过 #0 越界扫描
+*           2026.06.11 V1.4
 *               加载时优化对无 BOM 文件内容的编码检测
 *           2025.08.06 V1.3
 *               Ansi 转换为 Utf8 支持 FPC
@@ -127,12 +134,15 @@ type
     FLoadFormat: TCnWideListFormat;
     FWriteBOM: Boolean;
     FHasBOM: Boolean;
+    FNameValueSeparator: WideChar;
     function GetName(Index: Integer): WideString;
     function GetValue(const Name: WideString): WideString;
     procedure SetValue(const Name, Value: WideString);
-    procedure QuickSort(L, R: Integer; SCompare: TCnWideStringListSortCompare);
+    function GetNameValueSeparator: WideChar;
+    procedure SetNameValueSeparator(const Value: WideChar);
     function GetObject(Index: Integer): TObject;
     procedure PutObject(Index: Integer; const Value: TObject);
+    procedure QuickSort(L, R: Integer; SCompare: TCnWideStringListSortCompare);
   protected
     function Get(Index: Integer): WideString; virtual;
     function GetCount: Integer; virtual;
@@ -165,6 +175,8 @@ type
     property Strings[Index: Integer]: WideString read Get write Put; default;
     property Text: WideString read GetTextStr write SetTextStr;
 
+    property NameValueSeparator: WideChar read GetNameValueSeparator write SetNameValueSeparator;
+    {* Name 和 Value 之间的分隔符}
     property UseSingleLF: Boolean read FUseSingleLF write FUseSingleLF;
     {* 控制 GetTextStr 时使用的换行是否是单个 #10 而不是常规的 #13#10}
     property LoadFormat: TCnWideListFormat read FLoadFormat;
@@ -359,14 +371,14 @@ function CalcUtf8LengthFromUtf8HeadChar(AChar: AnsiChar): Integer;
 }
 
 function CalcUtf8StringLengthFromWideOffset(Utf8Text: PAnsiChar; WideOffset: Integer): Integer;
-{* 计算 UTF-8 字符串转换成 WideSting 后指定 Wide 子串长度对应的 UTF-8 字符串长度，WideOffset 从 1 开始。
+{* 计算 UTF-8 字符串转换成 WideString 后指定 Wide 子串长度对应的 UTF-8 字符串长度，WideOffset 从 1 开始。
    等于转 WideString 后 Copy(1, WideOffset) 再转回 UTF-8 再取 Length，但不用 UTF-8/WideString 互转，以避免额外的编码问题。
 
    参数：
      Utf8Text: PAnsiChar                  - 待计算的 UTF-8 字符串地址
      WideOffset: Integer                  - 以宽字符为单位的偏移量
 
-   返回值：Integer                        - 返回该 UTF-8 字符串转换成 WideSting 后指定从 1 到 WideOffset 子串所对应的 UTF-8 字符串长度
+   返回值：Integer                        - 返回该 UTF-8 字符串转换成 WideString 后指定从 1 到 WideOffset 子串所对应的 UTF-8 字符串长度
 }
 
 // =============================================================================
@@ -433,20 +445,20 @@ function CalcAnsiDisplayLengthFromWideStringOffset(Text: PWideChar; WideOffset: 
    返回值：Integer                                        - 返回该宽字符串从 1 到 WideOffset 子串的 Ansi 显示长度
 }
 
-function CalcWideStringByteLengthFromAnsiOffset(Text: PWideChar; AnsiOffset: Integer;
+function CalcWideStringCharLengthFromAnsiOffset(Text: PWideChar; AnsiOffset: Integer;
   AllowExceedEnd: Boolean = False): Integer;
-{* 计算 Unicode 宽字符串指定 Ansi 子串长度对应的 Unicode 子串的字节长度，AnsiOffset 从 1 开始。
+{* 计算 Unicode 宽字符串指定 Ansi 子串长度对应的 Unicode 子串的字符长度，AnsiOffset 从 1 开始。
    等于内容转 Ansi 后的 Copy(1, AnsiOffset) 再转换回 Unicode 再取 Length，但不用 Ansi/Unicode 互转，以防止纯英文平台下丢字符
    注意 Ansi 后的 Copy 可能会割裂双字节字符。
    AllowExceedEnd 为 False 时，计算到 #0 便会终止，不包括 #0。为 True 时，以补空格方式计算。
-   大于 $FF 的 UTF-16 字符当作 2 字节，否则为 1 字节。
+   大于 $FF 的 UTF-16 字符会在转换 Ansi 时当作 2 字节，否则为 1 字节。
 
    参数：
      Text: PWideChar                      - 待计算的宽字符串地址
      AnsiOffset: Integer                  - 以单字节字符为单位的偏移量
      AllowExceedEnd: Boolean              - 是否遇到 #0 时终止
 
-   返回值：Integer                        - 返回该宽字符串转换为 Ansi 后从 1 到 AnsiOffset 子串长度对应的 Unicode 字符串的字节长度
+   返回值：Integer                        - 返回该宽字符串转换为 Ansi 后从 1 到 AnsiOffset 子串长度对应的 Unicode 字符串的字符长度
 }
 
 function CalcWideStringDisplayLengthFromAnsiOffset(Text: PWideChar; AnsiOffset: Integer;
@@ -576,8 +588,10 @@ type
   }
 
 function CnDetectFileEncoding(const Bytes: TBytes): TCnFileEncoding;
-{* 从字节数组检测文件编码。检测优先级：BOM → UTF-8 启发式 → Ansi。
-   仅检查前 4 字节的 BOM 标记，无 BOM 时做 UTF-8 合法性检查。
+{* 从字节数组检测文件编码。检测优先级：BOM → 纯 ASCII（不含 NUL 与高位字节）
+   → NUL 分布启发式与 UTF-16 结构校验 → 含 NUL 兜底校验 → UTF-8 合法性 → Ansi。
+   NUL 字节视为非文本内容（UTF-8/GBK/Ansi 文本不含 NUL，UTF-16 必然含 NUL），
+   因而无 BOM 的 UTF-16 文件能被正确识别。
 
    参数：
      const Bytes: TBytes                  - 文件内容的字节数组
@@ -671,20 +685,36 @@ const
 
 resourcestring
   SCnErrorInvalidUtf8CharLength = 'More than UTF8-MB4 NOT Support.';
-  SCnErrorInvalidModeLength = 'More than UTF32 NOT Support.';
   SCnErrorInvalidUtf8Sequence = 'Invalid UTF-8 Sequence.';
 
-{ TCnWideStringList }
+function WidePosChar(const C: WideChar; const S: WideString): Integer;
+// 按字符在 WideString 中查找单字节字符，返回 1 起的字节下标，未找到返回 0。
+// 本函数直接按双字节字符比较，结果与编译器、运行期代码页均无关。
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 1 to Length(S) do
+  begin
+    if S[I] = C then
+    begin
+      Result := I;
+      Exit;
+    end;
+  end;
+end;
+
+{$IFDEF COMPILER5}
 
 function WideCompareText(const S1, S2: WideString): Integer;
 begin
-{$IFDEF MSWINDOWS}
   Result := CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, PWideChar(S1),
     Length(S1), PWideChar(S2), Length(S2)) - 2;
-{$ELSE}
-  Result := WideCompareStr(S1, S2);
-{$ENDIF}
 end;
+
+{$ENDIF}
+
+{ TCnWideStringList }
 
 function TCnWideStringList.Add(const S: WideString): Integer;
 begin
@@ -703,19 +733,24 @@ procedure TCnWideStringList.AddStrings(Strings: TCnWideStringList);
 var
   I: Integer;
 begin
+  if Strings = nil then
+    Exit;
+
   for I := 0 to Strings.Count - 1 do
-    Add(Strings[I]);
+    AddObject(Strings[I], Strings.Objects[I]);
 end;
 
 procedure TCnWideStringList.Assign(Source: TPersistent);
 begin
-  if Source is TCnWideStringList then
+  if (Source <> Self) and (Source is TCnWideStringList) then
   begin
     Clear;
     AddStrings(TCnWideStringList(Source));
+    FNameValueSeparator := TCnWideStringList(Source).NameValueSeparator;
     FLoadFormat := TCnWideStringList(Source).LoadFormat;
     FUseSingleLF := TCnWideStringList(Source).UseSingleLF;
     FWriteBOM := TCnWideStringList(Source).WriteBOM;
+    FHasBOM := TCnWideStringList(Source).HasBOM;
     Exit;
   end;
   inherited Assign(Source);
@@ -738,6 +773,7 @@ constructor TCnWideStringList.Create;
 begin
   inherited;
   FList := TList.Create;
+  FNameValueSeparator := '=';
   FLoadFormat := wlfUnicode;
   FWriteBOM := True;
 end;
@@ -784,10 +820,15 @@ var
   P: Integer;
 begin
   Result := Get(Index);
-  P := Pos('=', Result);
+  P := WidePosChar(FNameValueSeparator, Result);
   if P <> 0 then
     SetLength(Result, P - 1) else
     SetLength(Result, 0);
+end;
+
+function TCnWideStringList.GetNameValueSeparator: WideChar;
+begin
+  Result := FNameValueSeparator;
 end;
 
 function TCnWideStringList.GetObject(Index: Integer): TObject;
@@ -858,7 +899,7 @@ begin
   for Result := 0 to GetCount - 1 do
   begin
     S := Get(Result);
-    P := Pos('=', S);
+    P := WidePosChar(FNameValueSeparator, S);
     if (P <> 0) and (WideCompareText(Copy(S, 1, P - 1), Name) = 0) then
       Exit;
   end;
@@ -871,7 +912,12 @@ var
 begin
   New(P);
   P^.FString := S;
-  FList.Insert(Index, P);
+  try
+    FList.Insert(Index, P);
+  except
+    Dispose(P);
+    raise;
+  end;
 end;
 
 procedure TCnWideStringList.LoadFromFile(const FileName: WideString);
@@ -888,7 +934,7 @@ end;
 
 procedure TCnWideStringList.LoadFromStream(Stream: TStream);
 var
-  Size, Len: Integer;
+  Size: Integer;
   S: WideString;
   SA: AnsiString;
   Bytes: TBytes;
@@ -901,6 +947,8 @@ begin
   if Size = 0 then
   begin
     Clear;
+    FLoadFormat := wlfUnicode;
+    FHasBOM := False;
     Exit;
   end;
 
@@ -914,17 +962,7 @@ begin
     begin
       SetLength(SA, Size - 3);
       Move(Bytes[3], SA[1], Size - 3);
-{$IFDEF MSWINDOWS}
-      Len := MultiByteToWideChar(CP_UTF8, 0, PAnsiChar(SA), -1, nil, 0);
-      SetLength(S, Len);
-      MultiByteToWideChar(CP_UTF8, 0, PAnsiChar(SA), -1, PWideChar(S), Len);
-{$ELSE}
-  {$IFDEF FPC}
       S := CnUtf8DecodeToWideString(SA);
-  {$ELSE}
-      S := UTF8ToWideString(SA);
-  {$ENDIF}
-{$ENDIF}
       SetTextStr(S);
       FLoadFormat := wlfUtf8;
       FHasBOM := True;
@@ -980,17 +1018,7 @@ begin
       begin
         SetLength(SA, Size);
         Move(Bytes[0], SA[1], Size);
-{$IFDEF MSWINDOWS}
-        Len := MultiByteToWideChar(CP_UTF8, 0, PAnsiChar(SA), -1, nil, 0);
-        SetLength(S, Len);
-        MultiByteToWideChar(CP_UTF8, 0, PAnsiChar(SA), -1, PWideChar(S), Len);
-{$ELSE}
-    {$IFDEF FPC}
         S := CnUtf8DecodeToWideString(SA);
-    {$ELSE}
-        S := UTF8ToWideString(SA);
-    {$ENDIF}
-{$ENDIF}
         SetTextStr(S);
         FHasBOM := False;
         if Encoding = cfeUtf8 then
@@ -1012,6 +1040,9 @@ begin
       end;
     cfeUtf16BE:
       begin
+        if (Size and 1) <> 0 then
+          Dec(Size);
+
         SetLength(S, Size div 2);
         if Size > 0 then
         begin
@@ -1092,6 +1123,9 @@ begin
   end;
 end;
 
+function InternalUnicodeToUtf8(Dest: PAnsiChar; MaxDestBytes: Cardinal;
+  Source: PWideChar; SourceChars: Cardinal): Cardinal; forward;
+
 procedure TCnWideStringList.SaveToStream(Stream: TStream; AFormat: TCnWideListFormat);
 var
   S: WideString;
@@ -1111,14 +1145,19 @@ begin
       HeaderStr := #$EF#$BB#$BF;
       Stream.WriteBuffer(Pointer(HeaderStr)^, Length(HeaderStr) * SizeOf(AnsiChar));
     end;
-{$IFDEF MSWINDOWS}
-    Len := WideCharToMultiByte(CP_UTF8, 0, PWideChar(S), -1, nil, 0, nil, nil);
-    SetLength(SA, Len);
-    WideCharToMultiByte(CP_UTF8, 0, PWideChar(S), -1, PAnsiChar(SA), Len, nil, nil);
-{$ELSE}
-    SA := UTF8Encode(S);
-{$ENDIF}
-    Stream.WriteBuffer(Pointer(SA)^, Length(SA) * SizeOf(AnsiChar) - 1);
+    // 统一使用本单元的 UTF-8 编码实现，返回值含结尾 #0，剔除后才是实际内容字节数
+    Len := 0;
+    if Length(S) > 0 then
+    begin
+      SetLength(SA, Length(S) * 4); // 单个宽字符最多编码为 4 个 UTF-8 字节
+      Len := InternalUnicodeToUtf8(PAnsiChar(SA), Length(SA) + 1, PWideChar(S), Length(S));
+    end;
+    if Len > 0 then
+      SetLength(SA, Len - 1)
+    else
+      SA := '';
+    if Length(SA) > 0 then
+      Stream.WriteBuffer(Pointer(SA)^, Length(SA) * SizeOf(AnsiChar));
   end
   else if AFormat = wlfUnicode then
   begin
@@ -1129,6 +1168,14 @@ begin
     end;
     Stream.WriteBuffer(Pointer(S)^, Length(S) * SizeOf(WideChar));
   end;
+end;
+
+procedure TCnWideStringList.SetNameValueSeparator(const Value: WideChar);
+begin
+  if FNameValueSeparator <> Value then
+  begin
+    FNameValueSeparator := Value;
+  end
 end;
 
 procedure TCnWideStringList.SetTextStr(const Value: WideString);
@@ -1160,7 +1207,7 @@ begin
   if Value <> '' then
   begin
     if I < 0 then I := Add('');
-    Put(I, Name + '=' + Value);
+    Put(I, Name + FNameValueSeparator + Value);
   end
   else
   begin
@@ -1280,13 +1327,13 @@ begin
   Result := Cnt + 1;
 end;
 
-function InternalUtf8ToUnicode(Dest: PWideChar; MaxDestChars: Cardinal;
-  Source: PAnsiChar; SourceBytes: Cardinal): Cardinal;
+function InternalUtf8ToUnicode(Dest: PWideChar; MaxDestChars: Integer;
+  Source: PAnsiChar; SourceBytes: Integer): Integer;
 var
-  K: Integer;
-  I, Cnt: Cardinal;
+  K, I, Cnt, J, SeqLen: Integer;
   C: Byte;
-  WC: Cardinal;
+  WC, CodePoint: Cardinal;
+  Valid: Boolean;
 begin
   if Source = nil then
   begin
@@ -1294,7 +1341,6 @@ begin
     Exit;
   end;
 
-  Result := Cardinal(-1);
   Cnt := 0;
   I := 0;
   if Dest <> nil then
@@ -1304,56 +1350,101 @@ begin
       WC := Cardinal(Source[I]);
       Inc(I);
 
-      if (WC and $80) <> 0 then
+      if (WC and $80) = 0 then
       begin
-        if I >= SourceBytes then                // 不完整
-          Exit;
+        // 单字节：0xxxxxxx
+        Dest[Cnt] := WideChar(WC);
+        Inc(Cnt);
+        Continue;
+      end;
 
-        if (WC and $F0) = $F0 then              // 四字节（未限定第四位必须是 0），单独处理，再步进三个字符，拼成字符值，再算成四字节的 UTF-16 编码
-        begin
-          if SourceBytes - I < 3 then           // 不够四字节则出错退出
-            Exit;
+      // 游离续接字节，或 F8~FF 的非法首字节（UTF-8 最长四字节）：
+      // 输出替换字符并跳过该字节
+      if ((WC and $C0) = $80) or ((WC and $F8) = $F8) then
+      begin
+        Dest[Cnt] := WideChar($FFFD);
+        Inc(Cnt);
+        Continue;
+      end;
 
-          // WC 是第一个字节，取低三位（未限定第四位必须是 0），后面仨字节各取低六位，得到码点
-          WC := ((WC and $7) shl 18) + ((Cardinal(Source[I]) and $3F) shl 12)
-            + ((Cardinal(Source[I + 1]) and $3F) shl 6) + (Cardinal(Source[I + 2]) and $3F);
+      // 按首字节确定序列字节数
+      if (WC and $E0) = $C0 then      // 110xxxxx：双字节
+        SeqLen := 2
+      else if (WC and $F0) = $E0 then // 1110xxxx：三字节
+        SeqLen := 3
+      else                            // 11110xxx：四字节（F0~F7，F8 以上已排除）
+        SeqLen := 4;
 
-          // 根据码点生成 UTF-16 字符，并步进 Cnt
-          K := GetUtf16CharFromCodePoint(WC, @(Dest[Cnt]));
-          if K = 2 then // 生成了四字节字符，先步进一个 WideChar，下一个放 if 后步进
-            Inc(Cnt);
-          Inc(I, 3);
-        end
-        else
-        begin
-          WC := WC and $3F;
-          if (WC and $20) <> 0 then
-          begin
-            C := Byte(Source[I]);
-            Inc(I);
-            if (C and $C0) <> $80 then           // malformed trail byte or out of range char
-              Exit;
-            if I >= SourceBytes then             // incomplete multibyte char
-              Exit;
-            WC := (WC shl 6) or (C and $3F);
-          end;
-          C := Byte(Source[I]);
+      if SourceBytes - I < SeqLen - 1 then
+      begin
+        // 截断于末尾：跳过可用的合法续接字节，输出替换字符后结束
+        while (I < SourceBytes) and ((Byte(Source[I]) and $C0) = $80) do
           Inc(I);
-          if (C and $C0) <> $80 then             // malformed trail byte
-            Exit;
+        Dest[Cnt] := WideChar($FFFD);
+        Inc(Cnt);
+        Continue;
+      end;
 
-          Dest[Cnt] := WideChar((WC shl 6) or (C and $3F));
+      // 逐个校验续接字节并拼装码点。原先四字节序列不做任何
+      // 续接字节校验，F0 41 41 41 之类的畸形序列会拼出任意垃圾码点
+      CodePoint := WC and ($FF shr (SeqLen + 1));
+      Valid := True;
+      for J := 1 to SeqLen - 1 do
+      begin
+        C := Byte(Source[I + J - 1]);
+        if (C and $C0) <> $80 then
+        begin
+          Valid := False;
+          Break;
         end;
+        CodePoint := (CodePoint shl 6) or (C and $3F);
+      end;
+
+      if not Valid then
+      begin
+        // 非法续接：按 Unicode 的 Maximal Subpart 语义，消耗首字节与其前的
+        // 合法续接字节，输出一个替换字符，当前字节留待重新处理
+        Dest[Cnt] := WideChar($FFFD);
+        Inc(Cnt);
+        Inc(I, J - 1);
+        Continue;
+      end;
+      Inc(I, SeqLen - 1);
+
+      // 审计修复 WS-2：过长编码与超出 Unicode 范围的码点按畸形序列输出替换
+      // 字符。原先 C0 80、E0 80 80、F0 80 80 80 之类会解出 U+0000 嵌入结果串
+      // 中，F5~F7 首字节会解出错乱的代理对。注意 D800~DFFF 的三字节序列按
+      // CESU-8 习惯原样输出，保持与编码端对未配对代理的处理互逆
+      if ((SeqLen = 2) and (CodePoint < $80)) or
+        ((SeqLen = 3) and (CodePoint < $800)) or
+        ((SeqLen = 4) and ((CodePoint < $10000) or (CodePoint > $10FFFF))) then
+      begin
+        Dest[Cnt] := WideChar($FFFD);
+        Inc(Cnt);
+        Continue;
+      end;
+
+      if CodePoint > $FFFF then
+      begin
+        // 四字节码点生成 UTF-16 代理对，并步进 Cnt
+        K := GetUtf16CharFromCodePoint(CodePoint, @(Dest[Cnt]));
+        if K = 2 then // 生成了四字节字符，先步进一个 WideChar，下一个放 if 后步进
+          Inc(Cnt);
       end
       else
-        Dest[Cnt] := WideChar(WC);
+        Dest[Cnt] := WideChar(CodePoint);
       Inc(Cnt);
     end;
-    if Cnt >= MaxDestChars then Cnt := MaxDestChars - 1;
+
+    if Cnt >= MaxDestChars then
+      Cnt := MaxDestChars - 1;
     Dest[Cnt] := #0;
   end
   else
   begin
+    // 注意：解码分支对过长编码、超范围码点、非法续接均输出
+    // 一个替换字符单元，本分支按字节序列计数的结果与其保持一致，修改任一
+    // 分支时需同步另一分支的语义
     while (I < SourceBytes) do
     begin
       C := Byte(Source[I]);
@@ -1361,36 +1452,76 @@ begin
 
       if (C and $80) <> 0 then                  // 最高位为 1，至少二字节
       begin
-        if I >= SourceBytes then                // incomplete multibyte char
-          Exit;
+        if ((C and $C0) = $80) or ((C and $F8) = $F8) then
+        begin
+          // 游离续接字节或非法首字节：计一个替换字符并跳过该字节
+          Inc(Cnt);
+          Continue;
+        end;
+
+        if I >= SourceBytes then
+        begin
+          // 截断于末尾：计一个替换字符后结束
+          Inc(Cnt);
+          Continue;
+        end;
 
         C := C and $3F;                         // 留下第一个字节的低六位，前两位已经当成 11 了
         if (C and $20) <> 0 then                // 如果是 1110，则表示至少有仨字节
         begin
           if (C and $10) <> 0 then              // 如果是 11110，则表示共有四字节
           begin
+            if SourceBytes - I < 3 then
+            begin
+              // 4 字节序列截断：跳过可用的合法续接字节，计一个替换字符
+              while I < SourceBytes do
+              begin
+                if (Byte(Source[I]) and $C0) = $80 then
+                  Inc(I)
+                else
+                  Break;
+              end;
+              Inc(Cnt);
+              Continue;
+            end;
             C := Byte(Source[I]);               // 读第四个中的第二个字节
             Inc(I);
-            if (C and $C0) <> $80 then          // 该字节最高两位得是 10
-              Exit;                             // malformed trail byte or out of range char
-            if I >= SourceBytes then
-              Exit;                             // incomplete multibyte char
+
+            if (C and $C0) <> $80 then
+            begin
+              Dec(I);
+              Inc(Cnt);
+              Continue;
+            end;
 
             Inc(Cnt);                           // 四字节的 UTF8，应对应 UTF-16 中的两个 WideChar，这里额外加一
           end;
 
           C := Byte(Source[I]);                 // 读四个中的第三个字节，或三个中的第二个字节
           Inc(I);
-          if (C and $C0) <> $80 then            // 该字节最高两位得是 10，否则退出
-            Exit;
+          if (C and $C0) <> $80 then
+          begin
+            Dec(I);
+            Inc(Cnt);
+            Continue;
+          end;
           if I >= SourceBytes then
-            Exit;                               // incomplete multibyte char
+          begin
+            // 截断：首字节与已消耗的合法续接字节计为一个替换字符
+            Inc(Cnt);
+            Continue;
+          end;
         end;
 
         C := Byte(Source[I]);                   // 读四个中的第四个字节，或三个中的第三个字节，或二个中的第二个字节
         Inc(I);
-        if (C and $C0) <> $80 then              // 该字节最高两位得是 10，否则退出
-          Exit;                                 // malformed trail byte
+        if (C and $C0) <> $80 then
+        begin
+          // 非法续接：仅消耗首字节，当前字节留待重新处理
+          Dec(I);
+          Inc(Cnt);
+          Continue;
+        end;
       end;
 
       Inc(Cnt);
@@ -1500,6 +1631,7 @@ end;
 function GetByteWidthFromUtf8(Utf8Str: PAnsiChar): Integer;
 var
   B: Byte;
+  I: Integer;
 begin
   B := Byte(Utf8Str^);
   if B >= $FC then        // 6 个 1，1 个 0，先不考虑七或八 1 的情况
@@ -1510,10 +1642,25 @@ begin
     Result := 4
   else if B >= $E0 then   // 3 个 1，1 个 0
     Result := 3
-  else if B >= $B0 then   // 2 个 1，1 个 0
+  else if B >= $C0 then   // 2 个 1，1 个 0 本来是 B0，但 B0 到 BF 是非法的
     Result := 2
   else                    // 其他
     Result := 1;
+
+  if Result > 1 then
+  begin
+    // 校验名义续接字节：遇 #0 或非 $80..$BF 的非法续接时返回实际可用宽度，
+    // 防止截断/非法序列使调用方越过字符串终止符越界扫描
+    for I := 1 to Result - 1 do
+    begin
+      B := Byte((Utf8Str + I)^);
+      if (B = 0) or ((B and $C0) <> $80) then
+      begin
+        Result := I;
+        Break;
+      end;
+    end;
+  end;
 end;
 
 function GetByteWidthFromUtf16(Utf16Str: PWideChar): Integer;
@@ -1637,6 +1784,26 @@ begin
   end;
 end;
 
+// 计算 Text 处当前码点的 UTF-8 字节长度，并步进 Text。
+// 遇完整 UTF-16 代理对（高低代理成对）时按一个 4 字节字符处理并步进两个 WideChar，
+// 与 InternalUnicodeToUtf8 的编码规则保持一致；孤立代理仍按单个 3 字节字符处理。
+// Budget 是调用方还允许消耗的 WideChar 数：Budget = 1 而此处是完整代理对时，只按
+// 第一个孤立代理计算，以保持"先按 WideChar 截断再编码"的语义。
+function InternalNextUtf8LengthFromWideChar(var Text: PWideChar;
+  Budget: Integer): Integer;
+begin
+  if (Text^ <> #0) and (GetByteWidthFromUtf16(Text) = 4) and (Budget >= 2) then
+  begin
+    Result := 4;
+    Inc(Text, 2);
+  end
+  else
+  begin
+    Result := CalcUtf8LengthFromWideChar(Text^);
+    Inc(Text);
+  end;
+end;
+
 // 计算宽字符串的 UTF-8 长度，等于 Utf8Encode 后取 Length，但不实际转换
 function CalcUtf8LengthFromWideString(Text: PWideChar): Integer;
 begin
@@ -1645,13 +1812,13 @@ begin
     Exit;
 
   while Text^ <> #0 do
-  begin
-    Inc(Result, CalcUtf8LengthFromWideChar(Text^));
-    Inc(Text);
-  end;
+    Inc(Result, InternalNextUtf8LengthFromWideChar(Text, MaxInt));
 end;
 
-// 计算一个 WideChar 转换成 UTF-8 后的字符长度
+// 计算一个 WideChar 转换成 UTF-8 后的字符长度。
+// 注意：UTF-16 代理对的一半（$D800..$DFFF）单独出现时没有合法的 UTF-8 表示，这里
+// 按 InternalUnicodeToUtf8 的逐单元编码返回 3；代理对整体是 4 字节，由字符串级的
+// CalcUtf8LengthFromWideString 等函数合并计算，不要用本函数逐字符累加求字符串长度。
 function CalcUtf8LengthFromWideChar(AChar: WideChar): Integer;
 var
   V: Cardinal;
@@ -1672,18 +1839,17 @@ end;
 // 计算 Unicode 宽字符串从 1 到 WideOffset 的子串的 UTF-8 长度，WideOffset 从 1 开始
 function CalcUtf8LengthFromWideStringOffset(Text: PWideChar; WideOffset: Integer): Integer;
 var
-  Idx: Integer;
+  Start: PWideChar;
 begin
   Result := 0;
   if (Text <> nil) and (WideOffset > 0) then
   begin
-    Idx := 0;
-    while (Text^ <> #0) and (Idx < WideOffset) do // Idx 0 开始，WideOffset 1 开始，所以用 <
-    begin
-      Inc(Result, CalcUtf8LengthFromWideChar(Text^));
-      Inc(Text);
-      Inc(Idx);
-    end;
+    Start := Text;
+    // WideOffset 以 WideChar 计，故用已消耗的 WideChar 数来判断是否到达边界，
+    // 代理对一次消耗两个，不能简单用循环次数累加
+    while (Text^ <> #0) and ((Text - Start) < WideOffset) do
+      Inc(Result, InternalNextUtf8LengthFromWideChar(Text,
+        WideOffset - (Text - Start)));
   end;
 end;
 
@@ -1698,12 +1864,22 @@ begin
     Idx := 0;
     while (Text^ <> #0) and (Idx < AnsiOffset) do // Idx 0 开始，AnsiOffset 1 开始，所以用 <
     begin
-      Inc(Result, CalcUtf8LengthFromWideChar(Text^));
-      Inc(Text);
-      if Ord(Text^) > $FF then // 大于 $FF 的转成 Ansi 必然占两字节
-        Inc(Idx, 2)
+      if GetByteWidthFromUtf16(Text) = 4 then
+      begin
+        // 代理对是同一个字符，转 Ansi 后仍只占一个字符位（两字节）
+        Inc(Result, 4);
+        Inc(Text, 2);
+        Inc(Idx, 2);
+      end
       else
-        Inc(Idx);
+      begin
+        Inc(Result, CalcUtf8LengthFromWideChar(Text^));
+        if Ord(Text^) > $FF then // 大于 $FF 的转成 Ansi 必然占两字节
+          Inc(Idx, 2)
+        else
+          Inc(Idx);
+        Inc(Text);
+      end;
     end;
   end;
 end;
@@ -1726,7 +1902,7 @@ begin
     raise ECnWideStringException.Create(SCnErrorInvalidUtf8CharLength);
 end;
 
-// 计算 UTF-8 字符串转换成 WideSting 后指定 Wide 子串长度对应的 UTF-8 字符串长度，WideOffset 从 1 开始。
+// 计算 UTF-8 字符串转换成 WideString 后指定 Wide 子串长度对应的 UTF-8 字符串长度，WideOffset 从 1 开始。
 // 等于转 WideString 后 Copy(1, WideOffset) 再转回 UTF-8 再取 Length，但不用 UTF-8/WideString 互转，以避免额外的编码问题
 function CalcUtf8StringLengthFromWideOffset(Utf8Text: PAnsiChar;
   WideOffset: Integer): Integer;
@@ -1882,7 +2058,7 @@ begin
   end;
 end;
 
-function CalcWideStringByteLengthFromAnsiOffset(Text: PWideChar;
+function CalcWideStringCharLengthFromAnsiOffset(Text: PWideChar;
   AnsiOffset: Integer; AllowExceedEnd: Boolean): Integer;
 var
   Idx: Integer;
@@ -1938,6 +2114,7 @@ function CalcUtf8LengthFromWideStringAnsiDisplayOffset(Text: PWideChar;
   AnsiDisplayOffset: Integer; Calculator: TCnWideCharDisplayWideLengthCalculator): Integer;
 var
   Idx: Integer;
+  IsWide: Boolean;
 begin
   Result := 0;
   if (Text <> nil) and (AnsiDisplayOffset > 0) then
@@ -1948,9 +2125,21 @@ begin
 
     while (Text^ <> #0) and (Idx < AnsiDisplayOffset) do // Idx 0 开始，AnsiDisplayOffset 1 开始，所以用 <
     begin
-      Inc(Result, CalcUtf8LengthFromWideChar(Text^));
-      Inc(Text);
-      if Calculator(Text^) then
+      // 先取判定结果再步进，代理对以首单元判定，与逐单元处理时的第一个一致
+      IsWide := Calculator(Text^);
+      if GetByteWidthFromUtf16(Text) = 4 then
+      begin
+        // 代理对是同一个 4 字节字符
+        Inc(Result, 4);
+        Inc(Text, 2);
+      end
+      else
+      begin
+        Inc(Result, CalcUtf8LengthFromWideChar(Text^));
+        Inc(Text);
+      end;
+
+      if IsWide then
         Inc(Idx, SizeOf(WideChar))
       else
         Inc(Idx, SizeOf(AnsiChar));
@@ -2230,7 +2419,7 @@ function CnDetectFileEncoding(const Bytes: TBytes): TCnFileEncoding;
 var
   I, Len, MaxScan, TotBytes: Integer;
   NullEven, NullOdd, TotalEven, TotalOdd: Integer;
-  Big: Boolean;
+  Big, HasNull: Boolean;
 begin
   Result := cfeUnknown;
   Len := Length(Bytes);
@@ -2261,10 +2450,14 @@ begin
   end;
 
   // Step 2: Pure ASCII check
+  // NUL 字节不是文本内容（UTF-8/GBK/Ansi 文本不含 NUL，
+  // UTF-16 必然含 NUL），必须视为非 ASCII。原先 NUL 被当成 ASCII，无 BOM 的
+  // UTF-16 文件（纯英文乃至常用汉字的 UTF-16LE）会在此被误判为 cfeAscii，
+  // 后面的 NUL 分布启发式永远不可达
   Big := False;
   for I := 0 to Len - 1 do
   begin
-    if Bytes[I] >= $80 then
+    if (Bytes[I] >= $80) or (Bytes[I] = 0) then
     begin
       Big := True;  // mark non-ASCII found
       Break;
@@ -2305,6 +2498,7 @@ begin
     end;
 
     TotBytes := TotalEven + TotalOdd;
+    HasNull := (NullEven + NullOdd) > 0;
     // At least 5% null bytes indicates potential UTF-16
     if (NullEven + NullOdd) > (TotBytes div 20) then
     begin
@@ -2327,13 +2521,40 @@ begin
         end;
       end;
     end;
+
+    // 兜底判定。NUL 占比不高（如中英文混合的 UTF-16 文本）时
+    // 主启发式不命中，但文本编码不会含 NUL，故含 NUL 且能通过 UTF-16 结构
+    // 校验的偶长度数据判为 UTF-16。字节序按 NUL 的奇偶偏置决定优先校验方向
+    // （BE 的 NUL 集中于偶位、LE 于奇位），因为几乎任何数据按两种端序解读都
+    // 能通过不含代理对时的结构校验，顺序错了会判成相反端序；全 NUL 的空白
+    // 数据亦归入 UTF-16，解码后为空文本，无害
+    if (Result = cfeUnknown) and HasNull and ((Len and 1) = 0) then
+    begin
+      if NullEven > NullOdd then
+      begin
+        if CnIsValidUtf16(Bytes, True) then
+          Result := cfeUtf16BE
+        else if CnIsValidUtf16(Bytes, False) then
+          Result := cfeUtf16LE;
+      end
+      else
+      begin
+        if CnIsValidUtf16(Bytes, False) then
+          Result := cfeUtf16LE
+        else if CnIsValidUtf16(Bytes, True) then
+          Result := cfeUtf16BE;
+      end;
+    end;
   end;
 
-  // Step 4: UTF-8 structural validation
-  if CnIsValidUtf8(Bytes) then
-    Result := cfeUtf8
-  else
-    Result := cfeAnsi;
+  // Step 4: UTF-8 structural validation（前序步骤未判定时才执行）
+  if Result = cfeUnknown then
+  begin
+    if CnIsValidUtf8(Bytes) then
+      Result := cfeUtf8
+    else
+      Result := cfeAnsi;
+  end;
 end;
 
 function CnIsValidUtf8(const Bytes: TBytes): Boolean;

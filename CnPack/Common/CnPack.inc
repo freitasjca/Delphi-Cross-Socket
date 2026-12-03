@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -99,6 +100,12 @@
       {$DEFINE CALL_SYSV_AMD64}
       // FPC 在 64 位 Intel、非 Windows 下的调用约定是 AMD 的 SYSV（RDI、RSI、RDX、RCX、R8、R9）
       // 而不是 Microsoft x64 ABI（RCX、RDX、R8、R9 ）
+    {$ENDIF}
+  {$ENDIF}
+
+  {$IFDEF MSWINDOWS}
+    {$IFDEF CPU64BITS}
+      {$DEFINE WIN64}                          // Windows 下的 64 位 FPC 加上该定义
     {$ENDIF}
   {$ENDIF}
 
@@ -3494,6 +3501,10 @@
   {$DEFINE SUPPORT_CPLUSPLUS}
 {$ENDIF}
 
+{$IFDEF DELPHI130_FLORENCE_UP}
+  {$DEFINE IDE_CONTROLBAR_DRAG_SAVE}    // Florence 13 拖动工具栏分组后 IDE 会写工具栏快照
+{$ENDIF}
+
 {$IFDEF DELPHI120_ATHENS_UP}
   {$DEFINE LIST_INDEX_NATIVEINT}        // Athens 12 的 TList 的 Index 和 Count 从 Integer 改成 NativeInt
   {$DEFINE IDE_HAS_TABMENU_COPY_PATH}   // Athens 12 的编辑器的 Tab 右键菜单有 copy path or filename 项
@@ -3509,7 +3520,7 @@
   {$DEFINE NO_OLDCREATEORDER}           // Alexandria 11 删除了 OldCreateOrder 属性
   {$DEFINE IDE_SUPPORT_HDPI}            // Alexandria 11 的 IDE 开始支持 HDPI，用 TVirtualImageList 等相关组件
   {$DEFINE IDE_HAS_AUTO_READONLY}       // Alexandria 11 中有并自动开启 VCL 源码只读保护功能
-  {$DEFINE IDE_HAS_MEMORY_VISUALIZAER}  // Alexandria 11 的调试器中有 Memory Visualizer
+  {$DEFINE IDE_HAS_MEMORY_VISUALIZER}   // Alexandria 11 的调试器中有 Memory Visualizer
   {$DEFINE IDE_OPTION_DYNCREATE}        // Alexandria 11 的环境设置对话框内页开始动态创建
   {$DEFINE TSTRINGS_SETTEXTSTR_CANNULL} // Alexandria 11 的 TStrings.SetTextStr 会忽略 #0 结束符
   {$DEFINE MEMORYSTREAM_CAPACITY_NATIVEINT}  // Alexandria 11 的 TMemoryStream 的 Capacity 从 Longint 改成了 NativeInt
@@ -3540,8 +3551,8 @@
 {$ENDIF}
 
 {$IFDEF DELPHI10_SEATTLE_UP}
-  {$DEFINE IDE_HAS_OWN_STRUCTUAL_HIGHLIGHT}  // 10S 及以上有高亮划线 "Structual Highlight" 的功能
-  {$DEFINE IDE_HAS_HIDE_NONVISUAL}      // 10S 及以上有隐藏不可视组件 "Hide NonVisual" 的功能
+  {$DEFINE IDE_HAS_OWN_STRUCTURAL_HIGHLIGHT} // 10S 及以上有高亮划线 "Structural Highlight" 的功能
+  {$DEFINE IDE_HAS_HIDE_NONVISUAL}           // 10S 及以上有隐藏不可视组件 "Hide NonVisual" 的功能
 {$ENDIF}
 
 {$IFDEF DELPHIXE8_UP}
@@ -3623,7 +3634,7 @@
   {$DEFINE TSTRINGS_HAS_WRITEBOM}              // XE 的 TStrings 开始有 WriteBOM 属性
   {$DEFINE FONT_HAS_QUALITY}                   // XE 的 TFont 开始有 Quality 属性，包括 AntiAliasing
   {$DEFINE IDE_HAS_DEBUGGERVISUALIZER}         // XE 的 ToolsAPI 开始有 Debugger Visualizer 相关接口
-  {$DEFINE IDE_HAS_STRINGS_VISUALIZAER}        // XE 的调试器中有 TStrings Visualizer
+  {$DEFINE IDE_HAS_STRINGS_VISUALIZER}         // XE 的调试器中有 TStrings Visualizer
 {$ENDIF}
 
 {$IFDEF DELPHIXE}

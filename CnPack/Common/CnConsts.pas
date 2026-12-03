@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -204,7 +205,7 @@ const
   SMemLeakDlgReport = 'Found %d memory leaks. [There are %d allocated before replace memory manager.]';
   SMemMgrODSReport = 'Get = %d  Free = %d  Realloc = %d';
   SMemMgrOverflow = 'Memory Manager''s list capability overflow, Please enlarge it!';
-  SMemMgrRunTime = '%d hour(s) %d minute(s) %d second(s)。';
+  SMemMgrRunTime = '%d hour(s) %d minute(s) %d second(s).';
   SOldAllocMemCount = 'There are %d allocated before replace memory manager.';
   SAppRunTime = 'Application total run time: ';
   SMemSpaceCanUse = 'HeapStatus.TotalAddrSpace: %d KB';
@@ -228,6 +229,7 @@ const
 resourcestring
   SCnErrorMapViewOfFile = 'MapViewOfFile Failed. ';
   SCnErrorCreateFileMapping = 'CreateFileMapping Failed. ';
+  SCnErrorOpenFileFmt = 'Can NOT Open File ''%s'': ''%s''';
 
 function CnGetLastError: Integer;
 

@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -26,7 +27,7 @@ unit CnStrings;
 *           基本支持 Win32/64 和 Posix
 * 单元作者：CnPack 开发组 (master@cnpack.org)
 * 开发平台：PWinXPPro + Delphi 5.01
-* 兼容测试：PWin9X/2000/XP + Delphi 5/6/7/2005 + C++Build 5/6
+* 兼容测试：PWin9X/2000/XP + Delphi 5/6/7/2005 + C++Builder 5/6
 * 备    注：AnsiStringList 移植自 Delphi 7 的 StringList
 * 最后更新：2025.08.14
 *               增加一个分隔符分隔的全匹配搜索实现函数
@@ -188,7 +189,6 @@ type
     procedure Grow;
     procedure QuickSort(L, R: Integer; SCompare: TCnAnsiStringListSortCompare);
     procedure SetSorted(Value: Boolean);
-    procedure SetCaseSensitive(const Value: Boolean);
   protected
     procedure Changed; virtual;
     procedure Changing; virtual;
@@ -202,6 +202,7 @@ type
     procedure SetUpdateState(Updating: Boolean); override;
     function CompareStrings(const S1, S2: AnsiString): Integer; override;
     procedure InsertItem(Index: Integer; const S: AnsiString; AObject: TObject); virtual;
+    procedure SetCaseSensitive(const Value: Boolean); virtual;
   public
     destructor Destroy; override;
     function Add(const S: AnsiString): Integer; override;
@@ -261,11 +262,15 @@ type
     procedure UpdateNameHash;
   protected
     procedure Changed; override;
+    procedure SetCaseSensitive(const Value: Boolean); override;
   public
     destructor Destroy; override;
     function IndexOf(const S: AnsiString): Integer; override;
     function IndexOfName(const Name: AnsiString): Integer; override;
   end;
+
+  ECnStringBuilderModeError = class(EInvalidOperation);
+  {* TCnStringBuilder 追加内容与当前 Ansi/Wide 模式不一致时抛出的异常}
 
   TCnStringBuilder = class
   {* 输出形式灵活的 StringBuilder，暂时只支持添加，不支持删除。
@@ -286,6 +291,12 @@ type
     function GetCharCapacity: Integer;
     procedure SetCharCapacity(const Value: Integer);
     procedure SetCharLength(const Value: Integer);
+    function GetAnsiContent(Len: Integer): AnsiString;
+    {* 按 Ansi 视图返回当前模式下的原始内容，Unicode 版取 FAnsiData，非 Unicode 版取 FData}
+    function GetWideContent(Len: Integer): WideString;
+    {* 按 Wide 视图返回当前模式下的原始内容，Unicode 版取 FData，非 Unicode 版取 FWideData}
+    function GetModeName: string;
+    {* 返回当前模式名称，仅用于异常提示}
   protected
     procedure ExpandCharCapacity;
     {* 根据 CharLength 的要求来扩展内部存储为 CharLength * 2，如 CharLength 太短则固定扩展 Capacity 的 0.5 倍}
@@ -320,6 +331,7 @@ type
 {$IFDEF UNICODE}
     function AppendAnsi(const Value: AnsiString): TCnStringBuilder;
     {* 将 AnsiString 添加到 Unicode 环境下的 FAnsiData。由调用者根据 AnsiMode 控制。
+        注意：要求当前处于 AnsiMode，否则抛出 ECnStringBuilderModeError 异常。
 
        参数：
          const Value: AnsiString          - 待添加的单字节字符串
@@ -330,6 +342,7 @@ type
 {$ELSE}
     function AppendWide(const Value: WideString): TCnStringBuilder;
     {* 将 WideString 添加到非 Unicode 环境中的 FWideData，由调用者根据 AnsiMode 控制。
+        注意：要求当前处于 AnsiMode，否则抛出 ECnStringBuilderModeError 异常。
 
        参数：
          const Value: WideString          - 待添加的宽字符串
@@ -555,9 +568,10 @@ type
     }
 
     function ToString: string; {$IFDEF OBJECT_HAS_TOSTRING} override; {$ENDIF}
-    {* 返回内容的 string 形式，无论是否 Unicode 环境，只要 AnsiMode 与编译器的 Unicode 支持一致。
-       换句话说非 Unicode 环境中 AnsiMode 为 True 时才返回 AnsiString，
-       Unicode 环境中 AnsiMode 为 False 时才返回 UnicodeString，其余情况返回空。
+    {* 返回内容的 string 形式，仅当 AnsiMode 与当前编译器的 Unicode 支持一致时才返回内容：
+       非 Unicode 环境中 AnsiMode 为 True、或 Unicode 环境中 AnsiMode 为 False。
+       其余情形返回空串。
+       需要无视模式取回内容时请改用 ToAnsiString 或 ToWideString。
 
        参数：
          （无）
@@ -567,7 +581,7 @@ type
 
     function ToAnsiString: AnsiString;
     {* 强行返回内容的 AnsiString 形式，无论 AnsiMode 如何。
-       可在 Unicode 环境中使用，如在非 Unicode 环境中使用，等同于 ToString。
+       AnsiMode 下直接返回单字节存储，否则由宽字节存储转换（不可映射字符会变为 '?'）。
 
        参数：
          （无）
@@ -577,7 +591,7 @@ type
 
     function ToWideString: WideString;
     {* 强行返回内容的 WideString 形式，无论 AnsiMode 如何。
-       可在非 Unicode 环境中使用，如在 Unicode 环境中使用，等同于 ToString。
+       非 AnsiMode 下直接返回宽字节存储，否则由单字节存储转换。
 
        参数：
          （无）
@@ -712,18 +726,46 @@ function CnStringReplaceW(const S: WideString; const OldPattern: WideString;
 
 function CnPosEx(const SubStr, S: string; CaseSensitive: Boolean; WholeWords:
   Boolean; StartCount: Integer = 1): Integer;
-{* 增强的字符串查找函数，支持查找第几个，首个的 StartCount 为 1}
+{* 增强的字符串查找函数，支持查找第几个，首个的 StartCount 为 1。
+
+   参数：
+     const SubStr: string                 - 要查找的子串
+     const S: string                      - 被查找的源字符串
+     CaseSensitive: Boolean               - 是否区分大小写
+     WholeWords: Boolean                  - 是否全字匹配
+     StartCount: Integer                  - 查找第几次出现，默认为 1（即首次）
+
+   返回值：Integer                        - 子串在源串中的位置，未找到返回 0
+}
 
 procedure CnSplitString(const Sub: string; const Str: string; Strings: TStrings);
-{* 字符串劈分函数，不限于字符劈分}
+{* 字符串劈分函数，不限于字符劈分。
+
+   参数：
+     const Sub: string                    - 用作分隔符的子串
+     const Str: string                    - 待劈分的源字符串
+     Strings: TStrings                    - 接收劈分结果的字符串列表
+}
 
 function NativeStringToUIString(const Str: string): string;
-{* Lazarus/FPC 的 Ansi 模式专用，因为 Lazarus/FPC 的 Ansi 模式下和界面有关的字符串是 Utf8 格式，
-   而我们内部的普通字符串大多是 Ansi 或 Utf16，这里做一次封装转换。}
+{* Lazarus/FPC 的 Ansi 模式专用字符串转换函数，因为 Lazarus/FPC 的 Ansi 模式下和界面有关的字符串是 Utf8 格式，
+   而我们内部的普通字符串大多是 Ansi 或 Utf16，这里做一次封装转换。
+
+   参数：
+     const Str: string                    - 待转换的字符串
+
+   返回值：string                         - 返回字符串转换结果
+}
 
 function UIStringToNativeString(const Str: string): string;
-{* Lazarus/FPC 的 Ansi 模式专用，因为 Lazarus/FPC 的 Ansi 模式下和界面有关的字符串是 Utf8 格式，
-   而我们内部的普通字符串大多是 Ansi 或 Utf16，这里做一次封装转换。}
+{* Lazarus/FPC 的 Ansi 模式专用字符串转换函数，因为 Lazarus/FPC 的 Ansi 模式下和界面有关的字符串是 Utf8 格式，
+   而我们内部的普通字符串大多是 Ansi 或 Utf16，这里做一次封装转换。
+
+   参数：
+     const Str: string                    - 待转换的字符串
+
+   返回值：string                         - 返回字符串转换结果
+}
 
 implementation
 
@@ -741,6 +783,27 @@ resourcestring
   SSortedListError = 'Operation not allowed on sorted AnsiString list';
   SListCapacityError = 'Error New Capacity or Length Value %d';
   SCnErrorAnsiStringHashSize = 'AnsiString Hash Size Must be Greater than Zero.';
+  SCnErrorStringBuilderMode = 'TCnStringBuilder Append Mode NOT Match. Current Mode is %s.';
+
+function AnsiPosChar(const C: AnsiChar; const S: AnsiString): Integer;
+// 按字节在 AnsiString 中查找单字节字符，返回 1 起的字节下标，未找到返回 0。
+// 不能照写 AnsiPos：Unicode 版下 AnsiPos 会把 AnsiString 先转成 string（走运行期 ANSI 代码页），
+// 返回的是字符下标；若把它当字节下标用来切 AnsiString，DBCS 代码页下字节数与字符数不相等，
+// 名称会被错位截断；高位字节的分隔符经过代码页转换后也永远找不到。
+// 本函数直接按字节比较，结果与编译器、运行期代码页均无关。
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 1 to Length(S) do
+  begin
+    if S[I] = C then
+    begin
+      Result := I;
+      Exit;
+    end;
+  end;
+end;
 
 function NativeStringToUIString(const Str: string): string;
 begin
@@ -767,8 +830,18 @@ var
   I,X: Integer;
   Len, LenSubStr: Integer;
 begin
-  if Offset = 1 then
+  if (Offset = 0) or (Offset > Cardinal(Length(S))) then
+  begin
+    Result := 0;
+    Exit;
+  end
+  else if Offset = 1 then
     Result := Pos(SubStr, S)
+  else if SubStr = '' then
+  begin
+    Result := 0;
+    Exit;
+  end
   else
   begin
     I := Offset;
@@ -811,6 +884,11 @@ begin
     Exit;
   SLen := StrLen(Str);
 
+  if FromIndex < 0 then
+    FromIndex := 0;
+  if FromIndex + PLen > SLen then
+    Exit;
+
   // 如果是单字符搜索模式
   if PLen = 1 then
   begin
@@ -837,7 +915,7 @@ begin
       BCS[L] := PLen - I - 1;
   end;
 
-  // 再进行搜索
+  // 再进行搜索，采用 Horspool 语义：失配时始终按与模式末字符对齐的母串字符 Str[I] 查表右移
   I := FromIndex + PLen - 1;
   while I < SLen do
   begin
@@ -847,7 +925,8 @@ begin
     begin
       if Pattern[Y] <> Str[X] then
       begin
-        Inc(I, BCS[Ord(Str[X]) and $FF]);
+        // 不可按失配处的字符 Str[X] 查表：该位移与失配位置无关，会越过下一个可能的匹配起点
+        Inc(I, BCS[Ord(Str[I]) and $FF]);
         Break;
       end;
 
@@ -1042,11 +1121,11 @@ end;
 
 function MatchedIndexesCompare(Item1, Item2: Pointer): Integer;
 var
-  R1, R2: Integer;
+  R1, R2: TCnNativeInt;
 begin
-  R1 := Integer(Item1);
-  R2 := Integer(Item2);
-  Result := R1 - R2;
+  R1 := TCnNativeInt(Item1);
+  R2 := TCnNativeInt(Item2);
+  Result := R1 - R2;  // 不考虑 64 位下溢出或回绕的情况，因地址空间不会出现
 end;
 
 function AnyWhereSepMatchStr(const Pattern: string; const Str: string; SepContainer: TStringList;
@@ -1160,6 +1239,9 @@ procedure TCnAnsiStrings.AddStrings(Strings: TCnAnsiStrings);
 var
   I: Integer;
 begin
+  if Strings = nil then
+    Exit;
+
   BeginUpdate;
   try
     for I := 0 to Strings.Count - 1 do
@@ -1191,7 +1273,8 @@ end;
 
 procedure TCnAnsiStrings.BeginUpdate;
 begin
-  if FUpdateCount = 0 then SetUpdateState(True);
+  if FUpdateCount = 0 then
+    SetUpdateState(True);
   Inc(FUpdateCount);
 end;
 
@@ -1205,7 +1288,8 @@ procedure TCnAnsiStrings.DefineProperties(Filer: TFiler);
       if Filer.Ancestor is TCnAnsiStrings then
         Result := not Equals(TCnAnsiStrings(Filer.Ancestor))
     end
-    else Result := Count > 0;
+    else
+      Result := Count > 0;
   end;
 
 begin
@@ -1215,7 +1299,8 @@ end;
 procedure TCnAnsiStrings.EndUpdate;
 begin
   Dec(FUpdateCount);
-  if FUpdateCount = 0 then SetUpdateState(False);
+  if FUpdateCount = 0 then
+    SetUpdateState(False);
 end;
 
 function TCnAnsiStrings.Equals(Strings: TCnAnsiStrings): Boolean;
@@ -1224,25 +1309,19 @@ var
 begin
   Result := False;
   Count := GetCount;
-  if Count <> Strings.GetCount then Exit;
-  for I := 0 to Count - 1 do if Get(I) <> Strings.Get(I) then Exit;
+  if Count <> Strings.GetCount then
+    Exit;
+
+  for I := 0 to Count - 1 do
+    if Get(I) <> Strings.Get(I) then
+      Exit;
+
   Result := True;
 end;
 
 procedure TCnAnsiStrings.Error(const Msg: AnsiString; Data: Integer);
-
-{$IFDEF MSWINDOWS}
-  function ReturnAddr: Pointer;
-  asm
-          MOV     EAX,[EBP+4]
-  end;
-{$ENDIF}
 begin
-{$IFDEF MSWINDOWS}
-  raise EStringListError.CreateFmt(string(Msg), [Data]) at ReturnAddr;
-{$ELSE}
   raise EStringListError.CreateFmt(string(Msg), [Data]);
-{$ENDIF}
 end;
 
 procedure TCnAnsiStrings.Error(Msg: PResStringRec; Data: Integer);
@@ -1273,14 +1352,15 @@ var
   P: Integer;
 begin
   Result := S;
-  P := AnsiPos(string(NameValueSeparator), string(S));
+  P := AnsiPosChar(NameValueSeparator, S);
   if P <> 0 then
-    SetLength(Result, P-1) else
+    SetLength(Result, P - 1)
+  else
     SetLength(Result, 0);
 end;
 
 function TCnAnsiStrings.GetCapacity: Integer;
-begin  // descendents may optionally override/replace this default implementation
+begin
   Result := Count;
 end;
 
@@ -1295,6 +1375,7 @@ begin
   LOldQuoteChar := FQuoteChar;
   Delimiter := ',';
   QuoteChar := '"';
+
   try
     Result := GetDelimitedText;
   finally
@@ -1385,6 +1466,7 @@ begin
       System.Move(Pointer(S)^, P^, L);
       Inc(P, L);
     end;
+
     L := Length(LB);
     if L <> 0 then
     begin
@@ -1419,7 +1501,7 @@ begin
   for Result := 0 to GetCount - 1 do
   begin
     S := Get(Result);
-    P := AnsiPos(string(NameValueSeparator), string(S));
+    P := AnsiPosChar(NameValueSeparator, S);
     if (P <> 0) and (CompareStrings(Copy(S, 1, P - 1), Name) = 0) then Exit;
   end;
   Result := -1;
@@ -1719,7 +1801,7 @@ begin
   begin
     Include(FDefined, sdNameValueSeparator);
     FNameValueSeparator := Value;
-  end
+  end;
 end;
 
 function TCnAnsiStrings.GetValueFromIndex(Index: Integer): AnsiString;
@@ -1968,7 +2050,34 @@ end;
 
 procedure TCnAnsiStringList.SetCapacity(NewCapacity: Integer);
 begin
+  if NewCapacity < 0 then
+    Error(@SListCapacityError, NewCapacity);
+  if NewCapacity > MaxInt div SizeOf(TCnAnsiStringItem) then
+    Error(@SListCapacityError, NewCapacity);
+  if NewCapacity < FCount then
+    Error(@SListCapacityError, NewCapacity);
+
+  if NewCapacity = FCapacity then
+    Exit;
+
+  if NewCapacity = 0 then
+  begin
+    if FList <> nil then
+{$IFDEF COMPILER5}
+      CnFreeMem(FList);
+{$ELSE}
+      FreeMem(FList);
+{$ENDIF}
+    FList := nil;
+    FCapacity := 0;
+    Exit;
+  end;
+
+{$IFDEF COMPILER5}
+  CnReallocMem(FList, NewCapacity * SizeOf(TCnAnsiStringItem));
+{$ELSE}
   ReallocMem(FList, NewCapacity * SizeOf(TCnAnsiStringItem));
+{$ENDIF}
   FCapacity := NewCapacity;
 end;
 
@@ -2169,6 +2278,16 @@ begin
     Result := FNameHash.ValueOf(Name);
 end;
 
+procedure TCnHashedAnsiStringList.SetCaseSensitive(const Value: Boolean);
+begin
+  if Value <> CaseSensitive then
+  begin
+    FValueHashValid := False;
+    FNameHashValid := False;
+  end;
+  inherited;
+end;
+
 procedure TCnHashedAnsiStringList.UpdateNameHash;
 var
   I: Integer;
@@ -2184,7 +2303,7 @@ begin
   for I := 0 to Count - 1 do
   begin
     Key := Get(I);
-    P := AnsiPos('=', string(Key));
+    P := AnsiPosChar(NameValueSeparator, Key);
     if P <> 0 then
     begin
       if not CaseSensitive then
@@ -2232,7 +2351,7 @@ end;
 
 function IsSepCharW(AChar: WideChar): Boolean;
 begin
-  Result := (Ord(AChar) < 127) and not (AnsiChar(AChar) in ['0'..'9', 'A'..'Z', 'a'..'z', '_']);
+  Result := (Ord(AChar) <= 127) and not (AnsiChar(AChar) in ['0'..'9', 'A'..'Z', 'a'..'z', '_']);
 end;
 
 function CnStringReplace(const S, OldPattern, NewPattern: string;
@@ -2641,6 +2760,10 @@ function TCnStringBuilder.AppendAnsi(const Value: AnsiString): TCnStringBuilder;
 var
   Delta, OL: Integer;
 begin
+  // 写入 FAnsiData，要求处于 Ansi 模式，否则目标缓冲区为空会造成访问违例
+  if not FAnsiMode then
+    raise ECnStringBuilderModeError.CreateFmt(SCnErrorStringBuilderMode, [GetModeName]);
+
   Delta := Length(Value);
   if Delta <> 0 then
   begin
@@ -2666,6 +2789,10 @@ function TCnStringBuilder.AppendWide(const Value: WideString): TCnStringBuilder;
 var
   Delta, OL: Integer;
 begin
+  // 写入 FWideData，要求处于非 Ansi 模式，否则目标缓冲区为空会造成访问违例
+  if FAnsiMode then
+    raise ECnStringBuilderModeError.CreateFmt(SCnErrorStringBuilderMode, [GetModeName]);
+
   Delta := Length(Value);
   if Delta <> 0 then
   begin
@@ -2773,6 +2900,16 @@ function TCnStringBuilder.AppendString(const Value: string): TCnStringBuilder;
 var
   Delta, OL: Integer;
 begin
+{$IFDEF UNICODE}
+  // Unicode 版 FData 是非 Ansi 模式下的存储
+  if FAnsiMode then
+    raise ECnStringBuilderModeError.CreateFmt(SCnErrorStringBuilderMode, [GetModeName]);
+{$ELSE}
+  // 非 Unicode 版 FData 是 Ansi 模式下的存储
+  if not FAnsiMode then
+    raise ECnStringBuilderModeError.CreateFmt(SCnErrorStringBuilderMode, [GetModeName]);
+{$ENDIF}
+
   Delta := Length(Value);
   if Delta <> 0 then
   begin
@@ -2793,8 +2930,50 @@ begin
   Result := Self;
 end;
 
+function TCnStringBuilder.GetModeName: string;
+begin
+  if FAnsiMode then
+    Result := 'Ansi'
+  else
+    Result := 'Wide';
+end;
+
+// 按 Ansi 视图返回当前模式下的原始内容，Unicode 版取 FAnsiData，非 Unicode 版取 FData
+function TCnStringBuilder.GetAnsiContent(Len: Integer): AnsiString;
+begin
+{$IFDEF UNICODE}
+  if Len = CharCapacity then
+    Result := FAnsiData
+  else
+    Result := Copy(FAnsiData, 1, Len);
+{$ELSE}
+  if Len = CharCapacity then
+    Result := FData
+  else
+    Result := Copy(FData, 1, Len);
+{$ENDIF}
+end;
+
+// 按 Wide 视图返回当前模式下的原始内容，Unicode 版取 FData，非 Unicode 版取 FWideData
+function TCnStringBuilder.GetWideContent(Len: Integer): WideString;
+begin
+{$IFDEF UNICODE}
+  if Len = CharCapacity then
+    Result := FData
+  else
+    Result := Copy(FData, 1, Len);
+{$ELSE}
+  if Len = CharCapacity then
+    Result := FWideData
+  else
+    Result := Copy(FWideData, 1, Len);
+{$ENDIF}
+end;
+
 function TCnStringBuilder.ToString: string;
 begin
+  // 仅当 AnsiMode 与编译器的 Unicode 支持一致时才返回内容（此时 FData 才有用），
+  // 其余情形返回空串（也即未使用的 FData）。需要无视模式取回内容时，请改用 ToAnsiString 或 ToWideString。
   if FCharLength = CharCapacity then
     Result := FData
   else
@@ -2803,46 +2982,20 @@ end;
 
 function TCnStringBuilder.ToAnsiString: AnsiString;
 begin
-{$IFDEF UNICODE}
-  if FAnsiMode then // Unicode 环境下如果是 Ansi 模式，用 FAnsiData，无需转换
-  begin
-    if FCharLength = CharCapacity then
-      Result := FAnsiData
-    else
-      Result := Copy(FAnsiData, 1, FCharLength);
-  end
-  else  // Unicode 环境下如果是非 Ansi 模式，用 FData，进行 AnsiString 转换
-  begin
-    if FCharLength = CharCapacity then
-      Result := AnsiString(FData)
-    else
-      Result := AnsiString(Copy(FData, 1, FCharLength));
-  end;
-{$ELSE}
-  Result := ToString; // 非 Unicode 环境下等于 ToString
-{$ENDIF}
+  // 按 FAnsiMode 选择视图，四种组合均能取回内容
+  if FAnsiMode then
+    Result := GetAnsiContent(FCharLength)
+  else
+    Result := AnsiString(GetWideContent(FCharLength));
 end;
 
 function TCnStringBuilder.ToWideString: WideString;
 begin
-{$IFNDEF UNICODE}
-  if FAnsiMode then // 非 Unicode 环境下如果是 Ansi 模式，用 FData，进行 WideString 转换
-  begin
-    if FCharLength = CharCapacity then
-      Result := WideString(FData)
-    else
-      Result := WideString(Copy(FData, 1, FCharLength));
-  end
-  else // 非 Unicode 环境下如果是非 Ansi 模式，用 FWideData，无需转换
-  begin
-    if FCharLength = CharCapacity then
-      Result := FWideData
-    else
-      Result := Copy(FWideData, 1, FCharLength);
-  end;
-{$ELSE}
-  Result := ToString; // Unicode 环境下等于 ToString
-{$ENDIF}
+  // 按 FAnsiMode 选择视图，四种组合均能取回内容
+  if FAnsiMode then
+    Result := WideString(GetAnsiContent(FCharLength))
+  else
+    Result := GetWideContent(FCharLength);
 end;
 
 function TCnStringBuilder.Append(Value: Integer): TCnStringBuilder;
@@ -2976,9 +3129,12 @@ begin
   SetLength(S, 1);
   Move(Value, S[1], SizeOf(AnsiChar));
 {$IFDEF UNICODE}
-  Result := AppendAnsi(S);
+  if FAnsiMode then
+    Result := AppendAnsi(S) // Unicode 下 S 转为 AnsiString 可能会变问号
+  else
+    Result := Append(string(S));
 {$ELSE}
-  Result := Append(S); // Unicode 下 S 转为 string 可能会变问号
+  Result := Append(S);
 {$ENDIF}
 end;
 
@@ -2991,7 +3147,10 @@ begin
 {$IFDEF UNICODE}
   Result := Append(S);
 {$ELSE}
-  Result := AppendWide(S);
+  if FAnsiMode then
+    Result := Append(AnsiString(S))
+  else
+    Result := AppendWide(S);
 {$ENDIF}
 end;
 

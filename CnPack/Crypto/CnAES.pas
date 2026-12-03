@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -17,14 +18,6 @@
 {            电子邮件：master@cnpack.org                                       }
 {                                                                              }
 {******************************************************************************}
-(******************************************************************************)
-(*                                                                            *)
-(*                    Advanced Encryption Standard (AES)                      *)
-(*                                                                            *)
-(*                    Copyright (c) 1998-2001                                 *)
-(*                    EldoS, Alexander Ionov                                  *)
-(*                                                                            *)
-(******************************************************************************)
 
 unit CnAES;
 {* |<PRE>
@@ -32,7 +25,7 @@ unit CnAES;
 * 软件名称：开发包基础库
 * 单元名称：AES 对称加解密算法实现单元
 * 单元作者：CnPack 开发组 (master@cnpack.org)
-*           自 EldoS, Alexander Ionov 的单元移植而来并补充功能，保留原有版权信息
+*           自 EldoS, Alexander Ionov 的单元部分改写而来并补充大量功能。
 * 备    注：本单元实现了 AES 128/192/256 对称加解密算法，分块大小固定 16 字节，块模式
 *           的对齐方式均在末尾补 0。本单元内部不支持 PKCS 等块对齐方式，如需要，请在外部调用
 *           CnPemUtils.pas 单元中的 PKCS 系列函数对加解密内容进行额外处理。
@@ -1508,7 +1501,7 @@ procedure DecryptAES256StreamECB(Source: TStream; Count: Cardinal;
 procedure DecryptAES256StreamECBExpanded(Source: TStream; Count: Cardinal;
   const ExpandedKey: TCnAESExpandedKey256; Dest: TStream);
   {$IFDEF SUPPORT_DEPRECATED} deprecated; {$ENDIF}
-{* AES156 ECB 模式解密流，使用扩展密钥。
+{* AES256 ECB 模式解密流，使用扩展密钥。
 
    参数：
      Source: TStream                                      - 待解密的密文流
@@ -2803,10 +2796,10 @@ var
   T: Cardinal;
   W0, W1, W2, W3: Cardinal;
 begin
-  ExpandedKey[0] := PCardinal(@Key[0])^;
-  ExpandedKey[1] := PCardinal(@Key[4])^;
-  ExpandedKey[2] := PCardinal(@Key[8])^;
-  ExpandedKey[3] := PCardinal(@Key[12])^;
+  ExpandedKey[0] := UInt32ToLittleEndian(PCardinal(@Key[0])^);
+  ExpandedKey[1] := UInt32ToLittleEndian(PCardinal(@Key[4])^);
+  ExpandedKey[2] := UInt32ToLittleEndian(PCardinal(@Key[8])^);
+  ExpandedKey[3] := UInt32ToLittleEndian(PCardinal(@Key[12])^);
   I := 0; J := 1;
   repeat
     T := (ExpandedKey[I + 3] shl 24) or (ExpandedKey[I + 3] shr 8);
@@ -2830,12 +2823,12 @@ var
   T: Cardinal;
   W0, W1, W2, W3: Cardinal;
 begin
-  ExpandedKey[0] := PCardinal(@Key[0])^;
-  ExpandedKey[1] := PCardinal(@Key[4])^;
-  ExpandedKey[2] := PCardinal(@Key[8])^;
-  ExpandedKey[3] := PCardinal(@Key[12])^;
-  ExpandedKey[4] := PCardinal(@Key[16])^;
-  ExpandedKey[5] := PCardinal(@Key[20])^;
+  ExpandedKey[0] := UInt32ToLittleEndian(PCardinal(@Key[0])^);
+  ExpandedKey[1] := UInt32ToLittleEndian(PCardinal(@Key[4])^);
+  ExpandedKey[2] := UInt32ToLittleEndian(PCardinal(@Key[8])^);
+  ExpandedKey[3] := UInt32ToLittleEndian(PCardinal(@Key[12])^);
+  ExpandedKey[4] := UInt32ToLittleEndian(PCardinal(@Key[16])^);
+  ExpandedKey[5] := UInt32ToLittleEndian(PCardinal(@Key[20])^);
   I := 0; J := 1;
   repeat
     T := (ExpandedKey[I + 5] shl 24) or (ExpandedKey[I + 5] shr 8);
@@ -2861,14 +2854,14 @@ var
   T: Cardinal;
   W0, W1, W2, W3: Cardinal;
 begin
-  ExpandedKey[0] := PCardinal(@Key[0])^;
-  ExpandedKey[1] := PCardinal(@Key[4])^;
-  ExpandedKey[2] := PCardinal(@Key[8])^;
-  ExpandedKey[3] := PCardinal(@Key[12])^;
-  ExpandedKey[4] := PCardinal(@Key[16])^;
-  ExpandedKey[5] := PCardinal(@Key[20])^;
-  ExpandedKey[6] := PCardinal(@Key[24])^;
-  ExpandedKey[7] := PCardinal(@Key[28])^;
+  ExpandedKey[0] := UInt32ToLittleEndian(PCardinal(@Key[0])^);
+  ExpandedKey[1] := UInt32ToLittleEndian(PCardinal(@Key[4])^);
+  ExpandedKey[2] := UInt32ToLittleEndian(PCardinal(@Key[8])^);
+  ExpandedKey[3] := UInt32ToLittleEndian(PCardinal(@Key[12])^);
+  ExpandedKey[4] := UInt32ToLittleEndian(PCardinal(@Key[16])^);
+  ExpandedKey[5] := UInt32ToLittleEndian(PCardinal(@Key[20])^);
+  ExpandedKey[6] := UInt32ToLittleEndian(PCardinal(@Key[24])^);
+  ExpandedKey[7] := UInt32ToLittleEndian(PCardinal(@Key[28])^);
   I := 0; J := 1;
   repeat
     T := (ExpandedKey[I + 7] shl 24) or (ExpandedKey[I + 7] shr 8);
@@ -2925,10 +2918,10 @@ var
   W0, W1, W2, W3: Cardinal;
 begin
   // initializing
-  T0[0] := PCardinal(@InBuf[0])^ xor Key[0];
-  T0[1] := PCardinal(@InBuf[4])^ xor Key[1];
-  T0[2] := PCardinal(@InBuf[8])^ xor Key[2];
-  T0[3] := PCardinal(@InBuf[12])^ xor Key[3];
+  T0[0] := UInt32ToLittleEndian(PCardinal(@InBuf[0])^) xor Key[0];
+  T0[1] := UInt32ToLittleEndian(PCardinal(@InBuf[4])^) xor Key[1];
+  T0[2] := UInt32ToLittleEndian(PCardinal(@InBuf[8])^) xor Key[2];
+  T0[3] := UInt32ToLittleEndian(PCardinal(@InBuf[12])^) xor Key[3];
 
   // performing transformation 9 times
   // round 1
@@ -3103,10 +3096,10 @@ begin
     xor ((W3 shl 24) or (W3 shr 8))) xor Key[43];
 
   // finalizing
-  PCardinal(@OutBuf[0])^ := T0[0];
-  PCardinal(@OutBuf[4])^ := T0[1];
-  PCardinal(@OutBuf[8])^ := T0[2];
-  PCardinal(@OutBuf[12])^ := T0[3];
+  PCardinal(@OutBuf[0])^ := UInt32ToLittleEndian(T0[0]);
+  PCardinal(@OutBuf[4])^ := UInt32ToLittleEndian(T0[1]);
+  PCardinal(@OutBuf[8])^ := UInt32ToLittleEndian(T0[2]);
+  PCardinal(@OutBuf[12])^ := UInt32ToLittleEndian(T0[3]);
 end;
 
 procedure EncryptAES192(const InBuf: TCnAESBuffer; const Key: TCnAESExpandedKey192;
@@ -3116,10 +3109,10 @@ var
   W0, W1, W2, W3: Cardinal;
 begin
   // initializing
-  T0[0] := PCardinal(@InBuf[0])^ xor Key[0];
-  T0[1] := PCardinal(@InBuf[4])^ xor Key[1];
-  T0[2] := PCardinal(@InBuf[8])^ xor Key[2];
-  T0[3] := PCardinal(@InBuf[12])^ xor Key[3];
+  T0[0] := UInt32ToLittleEndian(PCardinal(@InBuf[0])^) xor Key[0];
+  T0[1] := UInt32ToLittleEndian(PCardinal(@InBuf[4])^) xor Key[1];
+  T0[2] := UInt32ToLittleEndian(PCardinal(@InBuf[8])^) xor Key[2];
+  T0[3] := UInt32ToLittleEndian(PCardinal(@InBuf[12])^) xor Key[3];
 
   // performing transformation 11 times
   // round 1
@@ -3328,10 +3321,10 @@ begin
     xor ((W3 shl 24) or (W3 shr 8))) xor Key[51];
 
   // finalizing
-  PCardinal(@OutBuf[0])^ := T0[0];
-  PCardinal(@OutBuf[4])^ := T0[1];
-  PCardinal(@OutBuf[8])^ := T0[2];
-  PCardinal(@OutBuf[12])^ := T0[3];
+  PCardinal(@OutBuf[0])^ := UInt32ToLittleEndian(T0[0]);
+  PCardinal(@OutBuf[4])^ := UInt32ToLittleEndian(T0[1]);
+  PCardinal(@OutBuf[8])^ := UInt32ToLittleEndian(T0[2]);
+  PCardinal(@OutBuf[12])^ := UInt32ToLittleEndian(T0[3]);
 end;
 
 procedure EncryptAES256(const InBuf: TCnAESBuffer; const Key: TCnAESExpandedKey256;
@@ -3341,10 +3334,10 @@ var
   W0, W1, W2, W3: Cardinal;
 begin
   // initializing
-  T0[0] := PCardinal(@InBuf[0])^ xor Key[0];
-  T0[1] := PCardinal(@InBuf[4])^ xor Key[1];
-  T0[2] := PCardinal(@InBuf[8])^ xor Key[2];
-  T0[3] := PCardinal(@InBuf[12])^ xor Key[3];
+  T0[0] := UInt32ToLittleEndian(PCardinal(@InBuf[0])^) xor Key[0];
+  T0[1] := UInt32ToLittleEndian(PCardinal(@InBuf[4])^) xor Key[1];
+  T0[2] := UInt32ToLittleEndian(PCardinal(@InBuf[8])^) xor Key[2];
+  T0[3] := UInt32ToLittleEndian(PCardinal(@InBuf[12])^) xor Key[3];
 
   // performing transformation 13 times
   // round 1
@@ -3587,10 +3580,10 @@ begin
     xor ((W3 shl 24) or (W3 shr 8))) xor Key[59];
 
   // finalizing
-  PCardinal(@OutBuf[0])^ := T0[0];
-  PCardinal(@OutBuf[4])^ := T0[1];
-  PCardinal(@OutBuf[8])^ := T0[2];
-  PCardinal(@OutBuf[12])^ := T0[3];
+  PCardinal(@OutBuf[0])^ := UInt32ToLittleEndian(T0[0]);
+  PCardinal(@OutBuf[4])^ := UInt32ToLittleEndian(T0[1]);
+  PCardinal(@OutBuf[8])^ := UInt32ToLittleEndian(T0[2]);
+  PCardinal(@OutBuf[12])^ := UInt32ToLittleEndian(T0[3]);
 end;
 
 {$IFNDEF BCB5OR6}
@@ -3844,10 +3837,10 @@ var
   W0, W1, W2, W3: Cardinal;
 begin
   // initializing
-  T0[0] := PCardinal(@InBuf[0])^ xor Key[40];
-  T0[1] := PCardinal(@InBuf[4])^ xor Key[41];
-  T0[2] := PCardinal(@InBuf[8])^ xor Key[42];
-  T0[3] := PCardinal(@InBuf[12])^ xor Key[43];
+  T0[0] := UInt32ToLittleEndian(PCardinal(@InBuf[0])^) xor Key[40];
+  T0[1] := UInt32ToLittleEndian(PCardinal(@InBuf[4])^) xor Key[41];
+  T0[2] := UInt32ToLittleEndian(PCardinal(@InBuf[8])^) xor Key[42];
+  T0[3] := UInt32ToLittleEndian(PCardinal(@InBuf[12])^) xor Key[43];
 
   // performing transformations 9 times
   // round 1
@@ -4022,10 +4015,10 @@ begin
     xor ((W3 shl 24) or (W3 shr 8))) xor Key[3];
 
   // finalizing
-  PCardinal(@OutBuf[0])^ := T0[0];
-  PCardinal(@OutBuf[4])^ := T0[1];
-  PCardinal(@OutBuf[8])^ := T0[2];
-  PCardinal(@OutBuf[12])^ := T0[3];
+  PCardinal(@OutBuf[0])^ := UInt32ToLittleEndian(T0[0]);
+  PCardinal(@OutBuf[4])^ := UInt32ToLittleEndian(T0[1]);
+  PCardinal(@OutBuf[8])^ := UInt32ToLittleEndian(T0[2]);
+  PCardinal(@OutBuf[12])^ := UInt32ToLittleEndian(T0[3]);
 end;
 
 procedure DecryptAES192(const InBuf: TCnAESBuffer; const Key: TCnAESExpandedKey192;
@@ -4035,10 +4028,10 @@ var
   W0, W1, W2, W3: Cardinal;
 begin
   // initializing
-  T0[0] := PCardinal(@InBuf[0])^ xor Key[48];
-  T0[1] := PCardinal(@InBuf[4])^ xor Key[49];
-  T0[2] := PCardinal(@InBuf[8])^ xor Key[50];
-  T0[3] := PCardinal(@InBuf[12])^ xor Key[51];
+  T0[0] := UInt32ToLittleEndian(PCardinal(@InBuf[0])^) xor Key[48];
+  T0[1] := UInt32ToLittleEndian(PCardinal(@InBuf[4])^) xor Key[49];
+  T0[2] := UInt32ToLittleEndian(PCardinal(@InBuf[8])^) xor Key[50];
+  T0[3] := UInt32ToLittleEndian(PCardinal(@InBuf[12])^) xor Key[51];
 
   // performing transformations 11 times
   // round 1
@@ -4247,10 +4240,10 @@ begin
     xor ((W3 shl 24) or (W3 shr 8))) xor Key[3];
 
   // finalizing
-  PCardinal(@OutBuf[0])^ := T0[0];
-  PCardinal(@OutBuf[4])^ := T0[1];
-  PCardinal(@OutBuf[8])^ := T0[2];
-  PCardinal(@OutBuf[12])^ := T0[3];
+  PCardinal(@OutBuf[0])^ := UInt32ToLittleEndian(T0[0]);
+  PCardinal(@OutBuf[4])^ := UInt32ToLittleEndian(T0[1]);
+  PCardinal(@OutBuf[8])^ := UInt32ToLittleEndian(T0[2]);
+  PCardinal(@OutBuf[12])^ := UInt32ToLittleEndian(T0[3]);
 end;
 
 procedure DecryptAES256(const InBuf: TCnAESBuffer; const Key: TCnAESExpandedKey256;
@@ -4260,10 +4253,10 @@ var
   W0, W1, W2, W3: Cardinal;
 begin
   // initializing
-  T0[0] := PCardinal(@InBuf[0])^ xor Key[56];
-  T0[1] := PCardinal(@InBuf[4])^ xor Key[57];
-  T0[2] := PCardinal(@InBuf[8])^ xor Key[58];
-  T0[3] := PCardinal(@InBuf[12])^ xor Key[59];
+  T0[0] := UInt32ToLittleEndian(PCardinal(@InBuf[0])^) xor Key[56];
+  T0[1] := UInt32ToLittleEndian(PCardinal(@InBuf[4])^) xor Key[57];
+  T0[2] := UInt32ToLittleEndian(PCardinal(@InBuf[8])^) xor Key[58];
+  T0[3] := UInt32ToLittleEndian(PCardinal(@InBuf[12])^) xor Key[59];
 
   // performing transformations 13 times
   // round 1
@@ -4506,10 +4499,10 @@ begin
     xor ((W3 shl 24) or (W3 shr 8))) xor Key[3];
 
   // finalizing
-  PCardinal(@OutBuf[0])^ := T0[0];
-  PCardinal(@OutBuf[4])^ := T0[1];
-  PCardinal(@OutBuf[8])^ := T0[2];
-  PCardinal(@OutBuf[12])^ := T0[3];
+  PCardinal(@OutBuf[0])^ := UInt32ToLittleEndian(T0[0]);
+  PCardinal(@OutBuf[4])^ := UInt32ToLittleEndian(T0[1]);
+  PCardinal(@OutBuf[8])^ := UInt32ToLittleEndian(T0[2]);
+  PCardinal(@OutBuf[12])^ := UInt32ToLittleEndian(T0[3]);
 end;
 
 // Stream Encryption Routines (ECB mode)
@@ -5494,6 +5487,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES128(Vector, ExpandedKey, TempOut);
     PCardinal(@TempOut[0])^ := PCardinal(@TempIn[0])^ xor PCardinal(@TempOut[0])^;
     PCardinal(@TempOut[4])^ := PCardinal(@TempIn[4])^ xor PCardinal(@TempOut[4])^;
@@ -5562,6 +5556,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES192(Vector, ExpandedKey, TempOut);
     PCardinal(@TempOut[0])^ := PCardinal(@TempIn[0])^ xor PCardinal(@TempOut[0])^;
     PCardinal(@TempOut[4])^ := PCardinal(@TempIn[4])^ xor PCardinal(@TempOut[4])^;
@@ -5630,6 +5625,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES256(Vector, ExpandedKey, TempOut);
     PCardinal(@TempOut[0])^ := PCardinal(@TempIn[0])^ xor PCardinal(@TempOut[0])^;
     PCardinal(@TempOut[4])^ := PCardinal(@TempIn[4])^ xor PCardinal(@TempOut[4])^;
@@ -5694,7 +5690,11 @@ var
   ExpandedKey: TCnAESExpandedKey128;
 begin
   ExpandAESKeyForEncryption128(Key, ExpandedKey);
-  DecryptAES128StreamCFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  try
+    DecryptAES128StreamCFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  finally
+    MemorySafeZero(@ExpandedKey, SizeOf(ExpandedKey));
+  end;
 end;
 
 procedure DecryptAES128StreamCFBExpanded(Source: TStream; Count: Cardinal;
@@ -5742,6 +5742,7 @@ begin
     if Done < Count then
       raise EStreamError(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES128(Vector, ExpandedKey, TempOut);
     PCardinal(@TempOut[0])^ := PCardinal(@TempOut[0])^ xor PCardinal(@TempIn[0])^;   // 加密后的内容和密文异或得到明文
     PCardinal(@TempOut[4])^ := PCardinal(@TempOut[4])^ xor PCardinal(@TempIn[4])^;
@@ -5760,7 +5761,11 @@ var
   ExpandedKey: TCnAESExpandedKey192;
 begin
   ExpandAESKeyForEncryption192(Key, ExpandedKey);
-  DecryptAES192StreamCFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  try
+    DecryptAES192StreamCFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  finally
+    MemorySafeZero(@ExpandedKey, SizeOf(ExpandedKey));
+  end;
 end;
 
 procedure DecryptAES192StreamCFBExpanded(Source: TStream; Count: Cardinal;
@@ -5808,6 +5813,7 @@ begin
     if Done < Count then
       raise EStreamError(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES192(Vector, ExpandedKey, TempOut);
     PCardinal(@TempOut[0])^ := PCardinal(@TempOut[0])^ xor PCardinal(@TempIn[0])^;
     PCardinal(@TempOut[4])^ := PCardinal(@TempOut[4])^ xor PCardinal(@TempIn[4])^;
@@ -5826,7 +5832,11 @@ var
   ExpandedKey: TCnAESExpandedKey256;
 begin
   ExpandAESKeyForEncryption256(Key, ExpandedKey);
-  DecryptAES256StreamCFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  try
+    DecryptAES256StreamCFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  finally
+    MemorySafeZero(@ExpandedKey, SizeOf(ExpandedKey));
+  end;
 end;
 
 procedure DecryptAES256StreamCFBExpanded(Source: TStream; Count: Cardinal;
@@ -5873,6 +5883,7 @@ begin
     if Done < Count then
       raise EStreamError(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES256(Vector, ExpandedKey, TempOut);
     PCardinal(@TempOut[0])^ := PCardinal(@TempOut[0])^ xor PCardinal(@TempIn[0])^;
     PCardinal(@TempOut[4])^ := PCardinal(@TempOut[4])^ xor PCardinal(@TempIn[4])^;
@@ -5986,6 +5997,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES128(Vector, ExpandedKey, TempOut);
     PCardinal(@TempIn[0])^ := PCardinal(@TempIn[0])^ xor PCardinal(@TempOut[0])^;
     PCardinal(@TempIn[4])^ := PCardinal(@TempIn[4])^ xor PCardinal(@TempOut[4])^;
@@ -6054,6 +6066,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES192(Vector, ExpandedKey, TempOut);
     PCardinal(@TempIn[0])^ := PCardinal(@TempIn[0])^ xor PCardinal(@TempOut[0])^;
     PCardinal(@TempIn[4])^ := PCardinal(@TempIn[4])^ xor PCardinal(@TempOut[4])^;
@@ -6122,6 +6135,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES256(Vector, ExpandedKey, TempOut);
     PCardinal(@TempIn[0])^ := PCardinal(@TempIn[0])^ xor PCardinal(@TempOut[0])^;
     PCardinal(@TempIn[4])^ := PCardinal(@TempIn[4])^ xor PCardinal(@TempOut[4])^;
@@ -6186,7 +6200,11 @@ var
   ExpandedKey: TCnAESExpandedKey128;
 begin
   ExpandAESKeyForEncryption128(Key, ExpandedKey);
-  DecryptAES128StreamOFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  try
+    DecryptAES128StreamOFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  finally
+    MemorySafeZero(@ExpandedKey, SizeOf(ExpandedKey));
+  end;
 end;
 
 procedure DecryptAES128StreamOFBExpanded(Source: TStream; Count: Cardinal;
@@ -6234,6 +6252,7 @@ begin
     if Done < Count then
       raise EStreamError(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES128(Vector, ExpandedKey, TempOut);
     PCardinal(@TempIn[0])^ := PCardinal(@TempOut[0])^ xor PCardinal(@TempIn[0])^;   // 加密后的内容和密文异或得到明文
     PCardinal(@TempIn[4])^ := PCardinal(@TempOut[4])^ xor PCardinal(@TempIn[4])^;
@@ -6252,7 +6271,11 @@ var
   ExpandedKey: TCnAESExpandedKey192;
 begin
   ExpandAESKeyForEncryption192(Key, ExpandedKey);
-  DecryptAES192StreamOFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  try
+    DecryptAES192StreamOFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  finally
+    MemorySafeZero(@ExpandedKey, SizeOf(ExpandedKey));
+  end;
 end;
 
 procedure DecryptAES192StreamOFBExpanded(Source: TStream; Count: Cardinal;
@@ -6299,6 +6322,7 @@ begin
     if Done < Count then
       raise EStreamError(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES192(Vector, ExpandedKey, TempOut);
     PCardinal(@TempIn[0])^ := PCardinal(@TempOut[0])^ xor PCardinal(@TempIn[0])^;
     PCardinal(@TempIn[4])^ := PCardinal(@TempOut[4])^ xor PCardinal(@TempIn[4])^;
@@ -6317,7 +6341,11 @@ var
   ExpandedKey: TCnAESExpandedKey256;
 begin
   ExpandAESKeyForEncryption256(Key, ExpandedKey);
-  DecryptAES256StreamOFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  try
+    DecryptAES256StreamOFBExpanded(Source, Count, ExpandedKey, InitVector, Dest);
+  finally
+    MemorySafeZero(@ExpandedKey, SizeOf(ExpandedKey));
+  end;
 end;
 
 procedure DecryptAES256StreamOFBExpanded(Source: TStream; Count: Cardinal;
@@ -6365,6 +6393,7 @@ begin
     if Done < Count then
       raise EStreamError(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     EncryptAES256(Vector, ExpandedKey, TempOut);
     PCardinal(@TempIn[0])^ := PCardinal(@TempOut[0])^ xor PCardinal(@TempIn[0])^;
     PCardinal(@TempIn[4])^ := PCardinal(@TempOut[4])^ xor PCardinal(@TempIn[4])^;
@@ -6489,6 +6518,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     Move(Nonce[0], Vector[0], SizeOf(TCnAESCTRNonce));
     Move(InitVector[0], Vector[SizeOf(TCnAESCTRNonce)], SizeOf(TCnAESCTRIv));
     T := UInt32HostToNetwork(Cnt);
@@ -6569,6 +6599,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     Move(Nonce[0], Vector[0], SizeOf(TCnAESCTRNonce));
     Move(InitVector[0], Vector[SizeOf(TCnAESCTRNonce)], SizeOf(TCnAESCTRIv));
     T := UInt32HostToNetwork(Cnt);
@@ -6648,6 +6679,7 @@ begin
     if Done < Count then
       raise EStreamError.Create(SCnErrorAESReadError);
 
+    FillChar(TempIn[Count], SizeOf(TempIn) - Count, 0);
     Move(Nonce[0], Vector[0], SizeOf(TCnAESCTRNonce));
     Move(InitVector[0], Vector[SizeOf(TCnAESCTRNonce)], SizeOf(TCnAESCTRIv));
     T := UInt32HostToNetwork(Cnt);
@@ -7699,6 +7731,10 @@ begin
     DS.Position := 0;
     DS.Read(Result[0], DS.Size);
   finally
+    MemorySafeZero(@AESKey128, SizeOf(AESKey128));
+    MemorySafeZero(@AESKey192, SizeOf(AESKey192));
+    MemorySafeZero(@AESKey256, SizeOf(AESKey256));
+    MemorySafeZero(@AESIv, SizeOf(AESIv));
     SS.Free;
     DS.Free;
   end;

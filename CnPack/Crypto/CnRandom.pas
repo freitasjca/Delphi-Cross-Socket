@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -66,7 +67,7 @@ function RandomUInt64: TUInt64;
 }
 
 function RandomUInt64LessThan(HighValue: TUInt64): TUInt64;
-{* 返回大于等于 0 且小于指定 UInt64 值的随机数。
+{* 返回大于等于 0 且小于指定 UInt64 值的随机数，调用者需自行保证 HighValue 大于 0，如传 0 则返回 0。
 
    参数：
      HighValue: TUInt64                   - 指定 UInt64 的随机数上限
@@ -84,7 +85,7 @@ function RandomInt64: Int64;
 }
 
 function RandomInt64LessThan(HighValue: Int64): Int64;
-{* 返回大于等于 0 且小于指定 Int64 值的随机数，调用者需自行保证 HighValue 大于 0。
+{* 返回大于等于 0 且小于指定 Int64 值的随机数，调用者需自行保证 HighValue 大于 0，如传 0 则返回 0。
 
    参数：
      HighValue: Int64                     - 指定 Int64 的随机数上限
@@ -102,7 +103,7 @@ function RandomUInt32: Cardinal;
 }
 
 function RandomUInt32LessThan(HighValue: Cardinal): Cardinal;
-{* 返回大于等于 0 且小于指定 UInt32 值的随机数。
+{* 返回大于等于 0 且小于指定 UInt32 值的随机数，调用者需自行保证 HighValue 大于 0，如传 0 则返回 0。
 
    参数：
      HighValue: Cardinal                  - 指定 UInt32 的随机数上限
@@ -120,7 +121,7 @@ function RandomInt32: Integer;
 }
 
 function RandomInt32LessThan(HighValue: Integer): Integer;
-{* 返回大于等于 0 且小于指定 Int32 的随机数，调用者需自行保证 HighValue 大于 0。
+{* 返回大于等于 0 且小于指定 Int32 的随机数，调用者需自行保证 HighValue 大于 0，如传 0 则返回 0。
 
    参数：
      HighValue: Integer                   - 指定 Int32 的随机数上限
@@ -181,7 +182,7 @@ function CnRandomFloat: Extended;
 }
 
 resourcestring
-  SCnErrorNoSecureRandom = 'NO Secure Random Generator!';
+  SCnErrorNoSecureRandom = 'Cryptographically Secure Random Number Generation Failed!';
   {* 随机数生成器出错信息}
   SCnErrorInvalidRandomLength = 'Invalid Random Buffer Length: %d.';
   {* 随机缓冲区长度非法}
@@ -223,47 +224,50 @@ var
   FBCryptGenRandom: TBCryptGenRandomFunc = nil;
   FBCryptInitAttempted: Boolean = False;
   FBCryptCS: TRTLCriticalSection;
-  // Critical section to protect BCrypt initialization from race conditions
 
 function TryBCryptRandom(Buf: Pointer; BufByteLen: Integer): Boolean;
+const
+  LOAD_LIBRARY_SEARCH_SYSTEM32 = $00000800;
 var
   Gen: TBCryptGenRandomFunc;
+  SysDir: array[0..MAX_PATH] of Char;
+  Len: UINT;
+  FullPath: string;
 begin
   Result := False;
-  EnterCriticalSection(FBCryptCS);
-  try
-    if not FBCryptInitAttempted then
-    begin
-      FBCryptHandle := LoadLibrary(bcryptdll);
-      if FBCryptHandle <> 0 then
-        @FBCryptGenRandom := GetProcAddress(FBCryptHandle, 'BCryptGenRandom');
-      FBCryptInitAttempted := True;
+  Gen := FBCryptGenRandom;
+  if not Assigned(Gen) and not FBCryptInitAttempted then
+  begin
+    EnterCriticalSection(FBCryptCS);
+
+    try
+      if not FBCryptInitAttempted then
+      begin
+        Len := GetSystemDirectory(SysDir, MAX_PATH);
+        if (Len > 0) and (Len < MAX_PATH) then
+        begin
+          FullPath := IncludeTrailingBackslash(string(SysDir)) + bcryptdll;
+
+          FBCryptHandle := LoadLibrary(PChar(FullPath));
+          if FBCryptHandle <> 0 then
+            @FBCryptGenRandom := GetProcAddress(FBCryptHandle, 'BCryptGenRandom');
+          FBCryptInitAttempted := True;
+        end;
+      end;
+      Gen := FBCryptGenRandom;
+    finally
+      LeaveCriticalSection(FBCryptCS);
     end;
-    Gen := FBCryptGenRandom;
-    if Assigned(Gen) then
-      Result := Gen(0, Buf, BufByteLen, BCRYPT_USE_SYSTEM_PREFERRED_RNG) = 0;
-  finally
-    LeaveCriticalSection(FBCryptCS);
   end;
+
+  if Assigned(Gen) then
+    Result := Gen(0, Buf, BufByteLen, BCRYPT_USE_SYSTEM_PREFERRED_RNG) = 0;
 end;
 
 {$ELSE}
 
 const
   DEV_FILE = '/dev/urandom';
-
-{$IFDEF LINUX}
-
-const
-  libc = 'libc.so.6';
-  EINTR = 4;
-
-// Linux kernel 3.17/glibc 2.25 才加入 getrandom 函数，较老的版本如 UBuntu 16 等无法链接成功。
-function getrandom(Buf: Pointer; BufLen: NativeUInt; Flags: Cardinal): Integer; cdecl; external libc name 'getrandom';
-
-function __errno_location: PInteger; cdecl; external libc name '__errno_location';
-
-{$ENDIF}
 
 {$IFDEF MACOS}
 
@@ -282,9 +286,6 @@ var
 {$ELSE}
   F: TFileStream;
   BytesRead: Integer;
-{$IFDEF LINUX}
-  R: Integer;
-{$ENDIF}
 {$ENDIF}
 begin
   Result := False;
@@ -337,30 +338,8 @@ begin
   if Result then
     Exit;
 {$ENDIF}
-{$IFDEF LINUX}
-  try
-    while BufByteLen > 0 do
-    begin
-      R := getrandom(Buf, TCnNativeUInt(BufByteLen), 0);
-      if R > 0 then
-      begin
-        Dec(BufByteLen, R);
-        Inc(Buf, R);
-      end
-      else if (R < 0) and (__errno_location^ = EINTR) then
-        Continue
-      else
-        Break;
-    end;
-    Result := BufByteLen = 0;
-    if Result then
-      Exit;
-  except
-    // ignore missing symbol or error
-  end;
-{$ENDIF}
 
-  // MacOS/Linux 下降级的随机填充实现，采用读取 /dev/urandom 内容的方式，不阻塞
+  // MacOS 下降级的及 Linux 下的随机填充实现，采用读取 /dev/urandom 内容的方式，不阻塞
   F := nil;
   try
     F := TFileStream.Create(DEV_FILE, fmOpenRead);
@@ -387,9 +366,6 @@ function CnRandomFillBytes2(Buf: PAnsiChar; BufByteLen: Integer): Boolean;
 var
   F: TFileStream;
   BytesRead: Integer;
-{$IFDEF LINUX}
-  R: Integer;
-{$ENDIF}
 {$ENDIF}
 begin
   Result := False;
@@ -418,30 +394,8 @@ begin
   if Result then
     Exit;
 {$ENDIF}
-{$IFDEF LINUX}
-  try
-    while BufByteLen > 0 do
-    begin
-      R := getrandom(Buf, TCnNativeUInt(BufByteLen), 0);
-      if R > 0 then
-      begin
-        Dec(BufByteLen, R);
-        Inc(Buf, R);
-      end
-      else if (R < 0) and (__errno_location^ = EINTR) then
-        Continue
-      else
-        Break;
-    end;
-    Result := BufByteLen = 0;
-    if Result then
-      Exit;
-  except
-    // ignore missing symbol or error
-  end;
-{$ENDIF}
 
-  // MacOS/Linux 下降级的随机填充实现，采用读取 /dev/urandom 内容的方式，不阻塞
+  // MacOS 下降级的及 Linux 下的随机填充实现，采用读取 /dev/urandom 内容的方式，不阻塞
   F := nil;
   try
     F := TFileStream.Create(DEV_FILE, fmOpenRead);
@@ -610,7 +564,7 @@ begin
   if ElementCount <= 1 then // 没元素或只有一个元素时不用洗
     Exit;
 
-  for I := ElementCount - 1 downto 0 do
+  for I := ElementCount - 1 downto 1 do
   begin
     R := RandomInt32LessThan(I + 1);  // 0 到 I 这个闭区间内的随机数，所以上限要加 1
     B1 := Pointer(TCnNativeUInt(ArrayBase) +

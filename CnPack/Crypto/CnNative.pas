@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -40,7 +41,9 @@ unit CnNative;
 * 开发平台：PWin2000 + Delphi 5.0
 * 兼容测试：PWin9X/2000/XP + Delphi 5/6/7 XE 2
 * 本 地 化：该单元中的字符串均符合本地化处理方式
-* 修改记录：2023.08.14 V2.4
+* 修改记录：2026.10.24 V2.5
+*               修正 GetUInt64LowBits 缺 64 位转型导致高位返回错值的问题
+*           2023.08.14 V2.4
 *               补上几个时间固定的函数并改名
 *           2022.11.11 V2.3
 *               补上几个无符号整数的字节顺序调换函数
@@ -206,8 +209,13 @@ type
   {* 如果系统没有定义 PInt64Array 则定义上 64 位有符号数组指针}
 {$ENDIF}
 
-  TUInt64Array = array of TUInt64;
-  {* 统一定义 64 位无符号整数动态数组，注意这个动态数组声明似乎容易和静态数组声明有冲突}
+{$IFDEF SUPPORT_UINT64}
+  TUInt64Array = array [0..MaxInt div SizeOf(UInt64) - 1] of UInt64;
+  {* UInt64 数组类型}
+  PUInt64Array = ^TUInt64Array;
+  {* UInt64 数组指针类型}
+{$ENDIF}
+
   ExtendedArray = array[0..65537] of Extended;
   {* 扩展精度浮点数数组}
   PExtendedArray = ^ExtendedArray;
@@ -259,8 +267,23 @@ type
   TCardinals = array of Cardinal;
   {* 无符号四字节动态数组}
 
+  TInt64s = array of Int64;
+  {* 有符号 64 位整数动态数组}
+
+  TUInt64s = array of TUInt64;
+  {* 无符号 64 位整数动态数组}
+
   TBooleans = array of Boolean;
   {* 布尔动态数组}
+
+  TSingles = array of Single;
+  {* 单精度浮点数动态数组}
+
+  TDoubles = array of Double;
+  {* 双精度浮点数动态数组}
+
+  TExtendeds = array of Extended;
+  {* 扩展精度浮点数动态数组}
 
   PCnByte = ^Byte;
   {* 指向 8 位无符号数的指针类型}
@@ -704,6 +727,16 @@ function IsInt32AddOverflow(A: Integer; B: Integer): Boolean;
    返回值：Boolean                        - 返回相加是否会溢出
 }
 
+function IsInt32SubOverflow(A: Integer; B: Integer): Boolean;
+{* 判断两个 32 位有符号整数相减是否溢出 32 位有符号整数范围。
+
+   参数：
+     A: Integer                           - 被减数
+     B: Integer                           - 减数
+
+   返回值：Boolean                        - 返回相减是否会溢出
+}
+
 function IsUInt32AddOverflow(A: Cardinal; B: Cardinal): Boolean;
 {* 判断两个 32 位无符号整数相加是否溢出 32 位无符号整数上限。
 
@@ -712,6 +745,16 @@ function IsUInt32AddOverflow(A: Cardinal; B: Cardinal): Boolean;
      B: Cardinal                          - 加数二
 
    返回值：Boolean                        - 返回相加是否会溢出
+}
+
+function IsUInt32SubOverflow(A: Cardinal; B: Cardinal): Boolean;
+{* 判断两个 32 位无符号整数相减是否下溢出 32 位无符号整数范围。
+
+   参数：
+     A: Cardinal                          - 被减数
+     B: Cardinal                          - 减数
+
+   返回值：Boolean                        - 返回相减是否会下溢
 }
 
 function IsInt64AddOverflow(A: Int64; B: Int64): Boolean;
@@ -724,6 +767,16 @@ function IsInt64AddOverflow(A: Int64; B: Int64): Boolean;
    返回值：Boolean                        - 返回相加是否会溢出
 }
 
+function IsInt64SubOverflow(A: Int64; B: Int64): Boolean;
+{* 判断两个 64 位有符号整数相减是否溢出 64 位有符号整数范围。
+
+   参数：
+     A: Int64                             - 被减数
+     B: Int64                             - 减数
+
+   返回值：Boolean                        - 返回相减是否会溢出
+}
+
 function IsUInt64AddOverflow(A: TUInt64; B: TUInt64): Boolean;
 {* 判断两个 64 位无符号整数相加是否溢出 64 位无符号整数上限。
 
@@ -732,6 +785,16 @@ function IsUInt64AddOverflow(A: TUInt64; B: TUInt64): Boolean;
      B: TUInt64                           - 加数二
 
    返回值：Boolean                        - 返回相加是否会溢出
+}
+
+function IsUInt64SubOverflow(A: TUInt64; B: TUInt64): Boolean;
+{* 判断两个 64 位无符号整数相减是否下溢出 64 位无符号整数范围。
+
+   参数：
+     A: TUInt64                           - 被减数
+     B: TUInt64                           - 减数
+
+   返回值：Boolean                        - 返回相减是否会下溢
 }
 
 function IsUInt64SubOverflowInt32(A: TUInt64; B: TUInt64): Boolean;
@@ -759,7 +822,7 @@ procedure UInt64Add(var R: TUInt64; A: TUInt64; B: TUInt64; out Carry: Integer);
 }
 
 procedure UInt64Sub(var R: TUInt64; A: TUInt64; B: TUInt64; out Carry: Integer);
-{* 两个 64 位无符号整数相减，A - B => R，，R 可以是 A 或 B。
+{* 两个 64 位无符号整数相减，A - B => R，R 可以是 A 或 B。
    如果不够减有借位，则借的 1 置借位标记里，否则借位标记清零。
 
    参数：
@@ -885,7 +948,7 @@ function Int64NonNegativeMod(N: Int64; P: Int64): Int64;
    返回值：Int64                          - 返回非负求余的结果
 }
 
-function Int64NonNegativPower(N: Int64; Exp: Integer): Int64;
+function Int64NonNegativePower(N: Int64; Exp: Integer): Int64;
 {* 求 64 位有符号整数的非负整数指数幂，不考虑溢出的情况。
 
    参数：
@@ -905,7 +968,7 @@ function Int64NonNegativeRoot(N: Int64; Exp: Integer): Int64;
    返回值：Int64                          - 返回开方的整数部分结果
 }
 
-function UInt64NonNegativPower(N: TUInt64; Exp: Integer): TUInt64;
+function UInt64NonNegativePower(N: TUInt64; Exp: Integer): TUInt64;
 {* 求 64 位无符号整数的非负整数指数幂，不考虑溢出的情况。
 
    参数：
@@ -1192,7 +1255,7 @@ procedure ReverseMemory(Mem: Pointer; MemByteLen: Integer);
    返回值：（无）
 }
 
-function ReverseBitsInInt8(V: Byte): Byte;
+function ReverseBitsInInt8(V: Byte): Byte; {$IFDEF SUPPORT_INLINE} inline; {$ENDIF}
 {* 倒置一字节内部的位的内容。
 
    参数：
@@ -1201,7 +1264,7 @@ function ReverseBitsInInt8(V: Byte): Byte;
    返回值：Byte                           - 返回倒置值
 }
 
-function ReverseBitsInInt16(V: Word): Word;
+function ReverseBitsInInt16(V: Word): Word; {$IFDEF SUPPORT_INLINE} inline; {$ENDIF}
 {* 倒置二字节及其内部位的内容。
 
    参数：
@@ -1210,7 +1273,7 @@ function ReverseBitsInInt16(V: Word): Word;
    返回值：Word                           - 返回倒置值
 }
 
-function ReverseBitsInInt32(V: Cardinal): Cardinal;
+function ReverseBitsInInt32(V: Cardinal): Cardinal; {$IFDEF SUPPORT_INLINE} inline; {$ENDIF}
 {* 倒置四字节及其内部位的内容。
 
    参数：
@@ -1798,7 +1861,7 @@ procedure PutBytesToMemory(const Data: TBytes; Mem: Pointer; MaxByteSize: Intege
 }
 
 function CompareBytes(const A: TBytes; const B: TBytes): Boolean; overload;
-{* 比较两个字节数组内容是否相同。
+{* 比较两个字节数组内容是否相同。注意两个空数组判为相同，返回 True。
 
    参数：
      const A: TBytes                      - 待比较的字节数组一
@@ -1832,7 +1895,7 @@ function CompareBytesWithDiffIndex(const A, B: TBytes; out DiffIndex: Integer): 
 
 function MoveMost(const Source; var Dest; ByteLen: Integer; MostLen: Integer): Integer;
 {* 从 Source 移动 ByteLen 且不超过 MostLen 个字节到 Dest 中，返回实际移动的字节数。
-   如 ByteLen 小于 MostLen，则 Dest 填充 0，要求 Dest 容纳至少 MostLen。
+   如 ByteLen 小于 MostLen（即使 <= 0），则 Dest 尾部填充 0，要求 Dest 容纳至少 MostLen。
 
    参数：
      const Source                         - 待移动的源位置。不传地址，传变量本身
@@ -1850,7 +1913,7 @@ function SarInt8(V: ShortInt; ShiftCount: Integer): ShortInt;
 
    参数：
      V: ShortInt                          - 待算术右移的 8 位有符号整数
-     ShiftCount: Integer                  - 算术右移的位数
+     ShiftCount: Integer                  - 算术右移的位数，0 或负数时表示不移
 
    返回值：ShortInt                       - 返回移位后的值
 }
@@ -1860,7 +1923,7 @@ function SarInt16(V: SmallInt; ShiftCount: Integer): SmallInt;
 
    参数：
      V: SmallInt                          - 待算术右移的 16 位有符号整数
-     ShiftCount: Integer                  - 算术右移的位数
+     ShiftCount: Integer                  - 算术右移的位数，0 或负数时表示不移
 
    返回值：SmallInt                       - 返回移位后的值
 }
@@ -1870,7 +1933,7 @@ function SarInt32(V: Integer; ShiftCount: Integer): Integer;
 
    参数：
      V: Integer                           - 待算术右移的 32 位有符号整数
-     ShiftCount: Integer                  - 算术右移的位数
+     ShiftCount: Integer                  - 算术右移的位数，0 或负数时表示不移
 
    返回值：Integer                        - 返回移位后的值
 }
@@ -1880,7 +1943,7 @@ function SarInt64(V: Int64; ShiftCount: Integer): Int64;
 
    参数：
      V: Int64                             - 待算术右移的 64 位有符号整数
-     ShiftCount: Integer                  - 算术右移的位数
+     ShiftCount: Integer                  - 算术右移的位数，0 或负数时表示不移
 
    返回值：Int64                          - 返回移位后的值
 }
@@ -1973,6 +2036,7 @@ function ConstTimeEqual64(A: TUInt64; B: TUInt64): Boolean;
 
 function ConstTimeCompareMem(P1, P2: Pointer; ByteLength: Integer): Boolean;
 {* 针对俩相同长度的内存块的执行时间固定的比较，内容相同时返回 True。
+   注意零或负长度或空指针均返回 False 表示不等。
 
    参数：
      P1: Pointer                          - 待比较的第一个内存块地址
@@ -2029,7 +2093,7 @@ function ConstTimeExpandBoolean64(V: Boolean): TUInt64;
 }
 
 function ConstTimeConditionalSelect8(Condition: Boolean; A: Byte; B: Byte): Byte;
-{* 针对两个字节变量执行时间固定的判断选择，Condtion 为 True 时返回 A，否则返回 B。
+{* 针对两个字节变量执行时间固定的判断选择，Condition 为 True 时返回 A，否则返回 B。
 
    参数：
      Condition: Boolean                   - 是否选择 A 也就是参数一
@@ -2040,7 +2104,7 @@ function ConstTimeConditionalSelect8(Condition: Boolean; A: Byte; B: Byte): Byte
 }
 
 function ConstTimeConditionalSelect16(Condition: Boolean; A: Word; B: Word): Word;
-{* 针对两个双字节变量执行时间固定的判断选择，Condtion 为 True 时返回 A，否则返回 B。
+{* 针对两个双字节变量执行时间固定的判断选择，Condition 为 True 时返回 A，否则返回 B。
 
    参数：
      Condition: Boolean                   - 是否选择 A 也就是参数一
@@ -2051,7 +2115,7 @@ function ConstTimeConditionalSelect16(Condition: Boolean; A: Word; B: Word): Wor
 }
 
 function ConstTimeConditionalSelect32(Condition: Boolean; A: Cardinal; B: Cardinal): Cardinal;
-{* 针对两个四字节变量执行时间固定的判断选择，Condtion 为 True 时返回 A，否则返回 B
+{* 针对两个四字节变量执行时间固定的判断选择，Condition 为 True 时返回 A，否则返回 B
 
    参数：
      Condition: Boolean                   - 是否选择 A 也就是参数一
@@ -2062,7 +2126,7 @@ function ConstTimeConditionalSelect32(Condition: Boolean; A: Cardinal; B: Cardin
 }
 
 function ConstTimeConditionalSelect64(Condition: Boolean; A: TUInt64; B: TUInt64): TUInt64;
-{* 针对两个八字节变量执行时间固定的判断选择，Condtion 为 True 时返回 A，否则返回 B
+{* 针对两个八字节变量执行时间固定的判断选择，Condition 为 True 时返回 A，否则返回 B
 
    参数：
      Condition: Boolean                   - 是否选择 A 也就是参数一
@@ -2299,6 +2363,63 @@ function RotateRight64(A: TUInt64; N: Integer): TUInt64; {$IFDEF SUPPORT_INLINE}
 
 {$IFDEF COMPILER5}
 
+procedure CnGetMem(var P; Size: Integer);
+{* 封装的内存分配函数，以绕过 Delphi 5 RTL 内存堆管理的 Bug。
+
+   参数：
+     var P                                - 待分配的内存指针，无类型指针变量
+     Size: Integer                        - 待分配的内存字节大小
+
+   返回值：（无）
+}
+
+procedure CnFreeMem(var P);
+{* 封装的内存释放函数，以绕过 Delphi 5 RTL 内存堆管理的 Bug。
+
+   参数：
+     var P                                - 待释放的内存指针，无类型指针变量
+
+   返回值：（无）
+}
+
+procedure CnReallocMem(var P; Size: Integer);
+{* 封装的内存重新分配函数，以绕过 Delphi 5 RTL 内存堆管理的 Bug。语义同 ReallocMem。
+
+   参数：
+     var P                                - 待重新分配的内存指针，无类型指针变量
+     Size: Integer                        - 重新分配后的内存字节大小
+
+   返回值：（无）
+}
+
+function CnGetMemory(Size: Integer): Pointer;
+{* 封装的内存分配函数，以绕过 Delphi 5 RTL 内存堆管理的 Bug。
+
+   参数：
+     Size: Integer                        - 待分配的内存字节大小
+
+   返回值：Pointer                        - 返回分配的内存指针
+}
+
+procedure CnFreeMemory(P: Pointer);
+{* 封装的内存释放函数，以绕过 Delphi 5 RTL 内存堆管理的 Bug。
+
+   参数：
+     P: Pointer                           - 待分配的内存字节大小
+
+   返回值：（无）
+}
+
+function CnReallocMemory(P: Pointer; Size: Integer): Pointer;
+{* 封装的内存重新分配函数，以绕过 Delphi 5 RTL 内存堆管理的 Bug。语义同 ReallocMemory。
+
+   参数：
+     P: Pointer                           - 待重新分配的内存指针
+     Size: Integer                        - 重新分配后的内存字节大小
+
+   返回值：Pointer                        - 返回重新分配后的内存指针
+}
+
 function BoolToStr(Value: Boolean; UseBoolStrs: Boolean = False): string;
 {* 布尔变量转换为字符串。Delphi 5 下没有该 BoolToStr 函数，补上。
 
@@ -2317,9 +2438,16 @@ resourcestring
   SCnErrorNotAHexPChar = 'Error: NOT a Hex Char: #%d';
   SCnErrorLengthNotHex = 'Error Length %d: NOT a Hex String';
   SCnErrorLengthNotHexAnsi = 'Error Length %d: NOT a Hex AnsiString';
+{$IFDEF COMPILER5}
+  SCnErrorNoHeap = 'Error No Heap.';
+  SCnErrorOutOfMemory = 'Error Out Of Memory.';
+{$ENDIF}
 
 var
   FByteOrderIsBigEndian: Boolean = False;
+{$IFDEF COMPILER5}
+  FHeap: THandle = INVALID_HANDLE_VALUE;
+{$ENDIF}
 
 function CurrentByteOrderIsBigEndian: Boolean;
 type
@@ -2754,7 +2882,7 @@ begin
   if BMem = nil then
     BMem := AMem;
 
-  if (MemByteLen * 8) <= BitCount then // 移太多不够，全 0
+  if Int64(MemByteLen) * 8 <= Int64(BitCount) then // 移太多不够，全 0
   begin
     FillChar(BMem^, MemByteLen, 0);
     Exit;
@@ -2815,7 +2943,7 @@ begin
   if BMem = nil then
     BMem := AMem;
 
-  if (MemByteLen * 8) <= BitCount then // 移太多不够，全 0
+  if Int64(MemByteLen) * 8 <= Int64(BitCount) then // 移太多不够，全 0
   begin
     FillChar(BMem^, MemByteLen, 0);
     Exit;
@@ -2932,7 +3060,7 @@ begin
     end
     else // 该字节有 1，中止
     begin
-      ZO := ZO + 8 - R + 1;
+      ZO := ZO + 7 - R;
       Break;
     end;
   end;
@@ -2940,7 +3068,7 @@ begin
   if ZO = MemByteLen * 8 then // 全零，没 1
     Result := -1
   else
-    Result := MemByteLen * 8 - ZO; // 有 1，总位数减去 0 的个数
+    Result := MemByteLen * 8 - 1 - ZO; // 有 1，总位数减 1 再减去前导 0 的个数
 end;
 
 function MemoryGetLowBits(Mem: Pointer; MemByteLen: Integer): Integer;
@@ -2971,7 +3099,7 @@ begin
   if ZC = MemByteLen * 8 then // 全零，没 1
     Result := -1
   else
-    Result := MemByteLen * 8 - ZC; // 有 1，总位数减去 0 的个数
+    Result := ZC; // 有 1，ZC 即末尾 0 的个数，也就是最低置位序号
 end;
 
 function MemoryToBinStr(Mem: Pointer; MemByteLen: Integer; Sep: Boolean): string;
@@ -3073,6 +3201,7 @@ function MemoryCompare(AMem, BMem: Pointer; MemByteLen: Integer): Integer;
 var
   A, B: PCnLongWord32Array;
   BA, BB: PByteArray;
+  V1, V2: TCnLongWord32;
 begin
   Result := 0;
   if ((AMem = nil) and (BMem = nil)) or (AMem = BMem) then // 同一块
@@ -3097,12 +3226,14 @@ begin
 
   while (MemByteLen and (not 3)) <> 0 do
   begin
-    if A^[0] > B^[0] then
+    V1 := UInt32HostToNetwork(A^[0]);
+    V2 := UInt32HostToNetwork(B^[0]);
+    if V1 > V2 then
     begin
       Result := 1;
       Exit;
     end
-    else if A^[0] < B^[0] then
+    else if V1 < V2 then
     begin
       Result := -1;
       Exit;
@@ -3185,7 +3316,7 @@ end;
 procedure MemoryQuickSort(Mem: Pointer; ElementByteSize: Integer;
   ElementCount: Integer; CompareProc: TCnMemSortCompareProc);
 begin
-  if (Mem <> nil) and (ElementCount > 0) and (ElementCount > 0) then
+  if (Mem <> nil) and (ElementCount > 0) and (ElementByteSize > 0) then
   begin
     if Assigned(CompareProc) then
       InternalQuickSort(Mem, 0, ElementCount - 1, ElementByteSize, CompareProc)
@@ -3608,6 +3739,9 @@ var
   I: Integer;
 begin
   Result := '';
+  if Stream = nil then
+    Exit;
+
   if Stream.Size > 0 then
   begin
     Stream.Position := 0;
@@ -3964,11 +4098,13 @@ end;
 
 function MoveMost(const Source; var Dest; ByteLen, MostLen: Integer): Integer;
 begin
-  if (MostLen <= 0) or (ByteLen <= 0) then
+  if MostLen <= 0 then
   begin
     Result := 0;
     Exit;
   end;
+  if ByteLen < 0 then
+    ByteLen := 0;
 
   if ByteLen > MostLen then
     ByteLen := MostLen
@@ -3979,7 +4115,8 @@ begin
     // TODO: 要变为 FillChar(Dest + ByteLen, MostLen - ByteLen, 0); 以只填充不满的部分
   end;
 
-  Move(Source, Dest, ByteLen);
+  if ByteLen > 0 then
+    Move(Source, Dest, ByteLen);
   Result := ByteLen;
 end;
 
@@ -3987,6 +4124,20 @@ end;
 
 function SarInt8(V: ShortInt; ShiftCount: Integer): ShortInt;
 begin
+  if ShiftCount <= 0 then
+  begin
+    Result := V;
+    Exit;
+  end;
+  if ShiftCount >= 7 then
+  begin
+    if V < 0 then
+      Result := -1
+    else
+      Result := 0;
+    Exit;
+  end;
+
   Result := V shr ShiftCount;
   if (V and $80) <> 0 then
     Result := Result or ($FF shl (8 - ShiftCount));
@@ -3994,6 +4145,20 @@ end;
 
 function SarInt16(V: SmallInt; ShiftCount: Integer): SmallInt;
 begin
+  if ShiftCount <= 0 then
+  begin
+    Result := V;
+    Exit;
+  end;
+  if ShiftCount >= 15 then
+  begin
+    if V < 0 then
+      Result := -1
+    else
+      Result := 0;
+    Exit;
+  end;
+
   Result := V shr ShiftCount;
   if (V and $8000) <> 0 then
     Result := Result or ($FFFF shl (16 - ShiftCount));
@@ -4001,6 +4166,20 @@ end;
 
 function SarInt32(V: Integer; ShiftCount: Integer): Integer;
 begin
+  if ShiftCount <= 0 then
+  begin
+    Result := V;
+    Exit;
+  end;
+  if ShiftCount >= 31 then
+  begin
+    if V < 0 then
+      Result := -1
+    else
+      Result := 0;
+    Exit;
+  end;
+
   Result := V shr ShiftCount;
   if (V and $80000000) <> 0 then
     Result := Result or Integer($FFFFFFFF shl (32 - ShiftCount));
@@ -4008,6 +4187,20 @@ end;
 
 function SarInt64(V: Int64; ShiftCount: Integer): Int64;
 begin
+  if ShiftCount <= 0 then
+  begin
+    Result := V;
+    Exit;
+  end;
+  if ShiftCount >= 63 then
+  begin
+    if V < 0 then
+      Result := -1
+    else
+      Result := 0;
+    Exit;
+  end;
+
   Result := V shr ShiftCount;
   if (V and $8000000000000000) <> 0 then
     Result := Result or (Int64($FFFFFFFFFFFFFFFF) shl (64 - ShiftCount));
@@ -4088,6 +4281,12 @@ var
   I: Integer;
   Diff: Byte;
 begin
+  if (ByteLength <= 0) or (P1 = nil) or (P2 = nil) then
+  begin
+    Result := False;
+    Exit;
+  end;
+
   Diff := 0;
   B1 := PByte(P1);
   B2 := PByte(P2);
@@ -4106,6 +4305,8 @@ function ConstTimeCompareBytes(const A, B: TBytes): Boolean;
 begin
   if Length(A) <> Length(B) then
     Result := False
+  else if Length(A) = 0 then
+    Result := True
   else
     Result := ConstTimeCompareMem(@A[0], @B[0], Length(A));
 end;
@@ -4210,6 +4411,8 @@ end;
 
 {$IFDEF CALL_SYSV_AMD64}
 
+{$DEFINE INT128_DIV_USE_PASCAL}
+
 // 非 Windows 平台上的 x64 FPC（macOS/Linux）采用 System V AMD64 ABI：
 //   参数依次通过 RDI、RSI、RDX、RCX、R8、R9 寄存器传递。
 //
@@ -4243,59 +4446,6 @@ begin
   ModRes := A mod B;
 end;
 
-procedure Int128DivInt64Mod(ALo, AHi: Int64; B: Int64; var DivRes, ModRes: Int64);
-var
-  C: Integer;
-begin
-  if B = 0 then
-    raise EDivByZero.Create(SDivByZero);
-
-  if (AHi = 0) or (AHi = $FFFFFFFFFFFFFFFF) then
-  begin
-    DivRes := ALo div B;
-    ModRes := ALo mod B;
-  end
-  else
-  begin
-    if B < 0 then
-    begin
-      Int128DivInt64Mod(ALo, AHi, -B, DivRes, ModRes);
-      DivRes := -DivRes;
-      Exit;
-    end;
-
-    if AHi < 0 then
-    begin
-      AHi := not AHi;
-      ALo := not ALo;
-{$IFDEF SUPPORT_UINT64}
-      UInt64Add(UInt64(ALo), UInt64(ALo), 1, C);
-{$ELSE}
-      UInt64Add(ALo, ALo, 1, C);
-{$ENDIF}
-      if C > 0 then
-        AHi := AHi + C;
-
-      Int128DivInt64Mod(ALo, AHi, B, DivRes, ModRes);
-
-      if ModRes = 0 then
-        DivRes := -DivRes
-      else
-      begin
-        DivRes := -DivRes - 1;
-        ModRes := B - ModRes;
-      end;
-      Exit;
-    end;
-
-{$IFDEF SUPPORT_UINT64}
-    UInt128DivUInt64Mod(TUInt64(ALo), TUInt64(AHi), TUInt64(B), TUInt64(DivRes), TUInt64(ModRes));
-{$ELSE}
-    UInt128DivUInt64Mod(ALo, AHi, B, DivRes, ModRes);
-{$ENDIF}
-  end;
-end;
-
 procedure UInt128DivUInt64Mod(ALo, AHi: TUInt64; B: TUInt64;
   var DivRes, ModRes: TUInt64); assembler; {$IFDEF FPC} nostackframe; {$ENDIF}
 asm
@@ -4324,7 +4474,11 @@ end;
 
 {$IFDEF NEED_PASCAL}
 
-// Delphi 下的 MACOS/Linux 不支持 asm，将上面的纯 Pascal 复制过来
+{$DEFINE INT128_DIV_USE_PASCAL}
+
+{$DEFINE UINT128_DIV_USE_PASCAL}
+
+// Delphi 下的 MACOS/Linux 不支持 asm，将上面的纯 Pascal 复制过来；Int128DivInt64Mod 和 UInt128DivUInt64Mod 见下方共享实现
 
 procedure Int64DivInt32Mod(A: Int64; B: Integer; var DivRes, ModRes: Integer);
 begin
@@ -4342,121 +4496,27 @@ begin
   ModRes := A mod B;
 end;
 
-procedure Int128DivInt64Mod(ALo, AHi: Int64; B: Int64; var DivRes, ModRes: Int64);
-var
-  C: Integer;
-begin
-  if B = 0 then
-    raise EDivByZero.Create(SDivByZero);
-
-  if (AHi = 0) or (AHi = $FFFFFFFFFFFFFFFF) then
-  begin
-    DivRes := ALo div B;
-    ModRes := ALo mod B;
-  end
-  else
-  begin
-    if B < 0 then
-    begin
-      Int128DivInt64Mod(ALo, AHi, -B, DivRes, ModRes);
-      DivRes := -DivRes;
-      Exit;
-    end;
-
-    if AHi < 0 then
-    begin
-      AHi := not AHi;
-      ALo := not ALo;
-{$IFDEF SUPPORT_UINT64}
-      UInt64Add(UInt64(ALo), UInt64(ALo), 1, C);
-{$ELSE}
-      UInt64Add(ALo, ALo, 1, C);
-{$ENDIF}
-      if C > 0 then
-        AHi := AHi + C;
-
-      Int128DivInt64Mod(ALo, AHi, B, DivRes, ModRes);
-
-      if ModRes = 0 then
-        DivRes := -DivRes
-      else
-      begin
-        DivRes := -DivRes - 1;
-        ModRes := B - ModRes;
-      end;
-      Exit;
-    end;
-
-{$IFDEF SUPPORT_UINT64}
-    UInt128DivUInt64Mod(TUInt64(ALo), TUInt64(AHi), TUInt64(B), TUInt64(DivRes), TUInt64(ModRes));
-{$ELSE}
-    UInt128DivUInt64Mod(ALo, AHi, B, DivRes, ModRes);
-{$ENDIF}
-  end;
-end;
-
-procedure UInt128DivUInt64Mod(ALo, AHi: TUInt64; B: TUInt64; var DivRes, ModRes: TUInt64);
-var
-  I, Cnt: Integer;
-  Q, R: TUInt64;
-begin
-  if B = 0 then
-    raise EDivByZero.Create(SDivByZero);
-
-  if AHi = 0 then
-  begin
-    DivRes := UInt64Div(ALo, B);
-    ModRes := UInt64Mod(ALo, B);
-  end
-  else
-  begin
-    // 有高位有低位咋办？先判断是否会溢出，如果 AHi >= B，则表示商要超 64 位，溢出
-    if UInt64Compare(AHi, B) >= 0 then
-      raise EIntOverflow.Create(SIntOverflow);
-
-    Q := 0;
-    R := 0;
-    Cnt := GetUInt64LowBits(AHi) + 64;
-    for I := Cnt downto 0 do
-    begin
-      R := R shl 1;
-      if IsUInt128BitSet(ALo, AHi, I) then  // 被除数的第 I 位是否是 0
-        R := R or 1
-      else
-        R := R and TUInt64(not 1);
-
-      if UInt64Compare(R, B) >= 0 then
-      begin
-        R := R - B;
-        Q := Q or (TUInt64(1) shl I);
-      end;
-    end;
-    DivRes := Q;
-    ModRes := R;
-  end;
-end;
-
 {$ELSE}
 
 // 64 位汇编用 IDIV 和 IDIV 指令实现，其中 A 在 RCX 里，B 在 EDX/RDX 里，DivRes 地址在 R8 里，ModRes 地址在 R9 里
 procedure Int64DivInt32Mod(A: Int64; B: Integer; var DivRes, ModRes: Integer); assembler;
 asm
-        PUSH    RCX                           // RCX 是 A
-        MOV     RCX, RDX                      // 除数 B 放入 RCX
-        POP     RAX                           // 被除数 A 放入 RAX
-        XOR     RDX, RDX                      // 被除数高 64 位清零
-        IDIV    RCX
+        MOV     R10D, EDX                     // 除数 B 保存到 R10D
+        MOV     EAX, ECX                      // 被除数 A 低 32 位放入 EAX
+        MOV     RDX, RCX                      // 被除数 A 放入 RDX
+        SAR     RDX, 32                       // 算术右移，EDX 得到 A 高 32 位
+        IDIV    R10D                          // EDX:EAX / R10D，商在 EAX，余数在 EDX
         MOV     [R8], EAX                     // 商放入 R8 所指的 DivRes
         MOV     [R9], EDX                     // 余数放入 R9 所指的 ModRes
 end;
 
 procedure UInt64DivUInt32Mod(A: TUInt64; B: Cardinal; var DivRes, ModRes: Cardinal); assembler;
 asm
-        PUSH    RCX                           // RCX 是 A
-        MOV     RCX, RDX                      // 除数 B 放入 RCX
-        POP     RAX                           // 被除数 A 放入 RAX
-        XOR     RDX, RDX                      // 被除数高 64 位清零
-        DIV     RCX
+        MOV     R10D, EDX                     // 除数 B 保存到 R10D
+        MOV     EAX, ECX                      // 被除数 A 低 32 位放入 EAX
+        MOV     RDX, RCX                      // 被除数 A 放入 RDX
+        SHR     RDX, 32                       // 逻辑右移，EDX 得到 A 高 32 位
+        DIV     R10D                          // EDX:EAX / R10D，商在 EAX，余数在 EDX
         MOV     [R8], EAX                     // 商放入 R8 所指的 DivRes
         MOV     [R9], EDX                     // 余数放入 R9 所指的 ModRes
 end;
@@ -4485,6 +4545,10 @@ end;
 {$ENDIF}
 
 {$ELSE}
+
+{$DEFINE INT128_DIV_USE_PASCAL}
+
+{$DEFINE UINT128_DIV_USE_PASCAL}
 
 // 32 位汇编用 IDIV 和 IDIV 指令实现，其中 A 在堆栈上，B 在 EAX，DivRes 地址在 EDX，ModRes 地址在 ECX
 procedure Int64DivInt32Mod(A: Int64; B: Integer; var DivRes, ModRes: Integer); assembler;
@@ -4515,7 +4579,14 @@ asm
         MOV     [ECX], EDX
 end;
 
-// 32 位下的实现
+{$ENDIF}
+
+{$ENDIF}
+
+{$IFDEF INT128_DIV_USE_PASCAL}
+
+// 纯 Pascal 实现：System V AMD64、x64 Delphi 的 macOS/Linux、32 位 x86 共用
+
 procedure Int128DivInt64Mod(ALo, AHi: Int64; B: Int64; var DivRes, ModRes: Int64);
 var
   C: Integer;
@@ -4573,10 +4644,17 @@ begin
   end;
 end;
 
+{$ENDIF}
+
+{$IFDEF UINT128_DIV_USE_PASCAL}
+
+// 纯 Pascal 实现：x64 Delphi 的 macOS/Linux、32 位 x86 共用（System V AMD64 用上面的汇编版）
+
 procedure UInt128DivUInt64Mod(ALo, AHi: TUInt64; B: TUInt64; var DivRes, ModRes: TUInt64);
 var
   I, Cnt: Integer;
   Q, R: TUInt64;
+  Carry: Boolean;
 begin
   if B = 0 then
     raise EDivByZero.Create(SDivByZero);
@@ -4594,16 +4672,17 @@ begin
 
     Q := 0;
     R := 0;
-    Cnt := GetUInt64LowBits(AHi) + 64;
+    Cnt := GetUInt64HighBits(AHi) + 64;
     for I := Cnt downto 0 do
     begin
+      Carry := (R and (TUInt64(1) shl 63)) <> 0;
       R := R shl 1;
       if IsUInt128BitSet(ALo, AHi, I) then  // 被除数的第 I 位是否是 0
         R := R or 1
       else
         R := R and TUInt64(not 1);
 
-      if UInt64Compare(R, B) >= 0 then
+      if Carry or (UInt64Compare(R, B) >= 0) then
       begin
         R := R - B;
         Q := Q or (TUInt64(1) shl I);
@@ -4613,8 +4692,6 @@ begin
     ModRes := R;
   end;
 end;
-
-{$ENDIF}
 
 {$ENDIF}
 
@@ -4810,6 +4887,8 @@ end;
 function _ValUInt64(const S: string; var Code: Integer): TUInt64;
 const
   FirstIndex = 1;
+  MaxDiv10 = 1844674407370955161;
+  MaxMod10 = 5;
 var
   I: Integer;
   Dig: Integer;
@@ -4826,8 +4905,13 @@ begin
     Exit;
   end;
 
-  while S[I] = Char(' ') do
+  while (I <= Length(S)) and (S[I] = Char(' ')) do
     Inc(I);
+  if I > Length(S) then
+  begin
+    Code := I + 1 - FirstIndex;
+    Exit;
+  end;
   Sign := False;
 
   if S[I] =  Char('-') then
@@ -4838,6 +4922,11 @@ begin
   end
   else if S[I] =  Char('+') then
     Inc(I);
+  if I > Length(S) then
+  begin
+    Code := I + 1 - FirstIndex;
+    Exit;
+  end;
   Empty := True;
 
   if (S[I] =  Char('$')) or (UpCase(S[I]) =  Char('X'))
@@ -4880,7 +4969,7 @@ begin
         Break;
       end;
 
-      if Result > UInt64Div(CN_MAX_TUINT64, 10) then
+      if (Result > MaxDiv10) or ((Result = MaxDiv10) and (Dig > MaxMod10)) then
         Break;
       if Sign and (Dig <> 0) then
         Break;
@@ -4900,6 +4989,8 @@ end;
 function _ValUInt32(const S: string; var Code: Integer): Cardinal;
 const
   FirstIndex = 1;
+  MaxDiv10 = 429496729;
+  MaxMod10 = 5;
 var
   I: Integer;
   Dig: Integer;
@@ -4916,8 +5007,13 @@ begin
     Exit;
   end;
 
-  while S[I] = Char(' ') do
+  while (I <= Length(S)) and (S[I] = Char(' ')) do
     Inc(I);
+  if I > Length(S) then
+  begin
+    Code := I + 1 - FirstIndex;
+    Exit;
+  end;
   Sign := False;
 
   if S[I] =  Char('-') then
@@ -4928,6 +5024,11 @@ begin
   end
   else if S[I] =  Char('+') then
     Inc(I);
+  if I > Length(S) then
+  begin
+    Code := I + 1 - FirstIndex;
+    Exit;
+  end;
   Empty := True;
 
   if (S[I] =  Char('$')) or (UpCase(S[I]) =  Char('X'))
@@ -4970,7 +5071,7 @@ begin
         Break;
       end;
 
-      if Result > (CN_MAX_UINT32 div 10) then
+      if (Result > MaxDiv10) or ((Result = MaxDiv10) and (Dig > MaxMod10)) then
         Break;
       if Sign and (Dig <> 0) then
         Break;
@@ -5266,7 +5367,7 @@ begin
 
   for I := 0 to 63 do
   begin
-    if (B and (1 shl I)) <> 0 then
+    if (B and (TUInt64(1) shl I)) <> 0 then // 须按 64 位构造掩码，32 位 shl 在 I>=32 时溢出失效
     begin
       Result := I;
       Break;
@@ -5369,18 +5470,30 @@ end;
 // 判断一 32 位无符号整数是否 2 的整数次幂
 function IsUInt32PowerOf2(N: Cardinal): Boolean;
 begin
-  Result := (N and (N - 1)) = 0;
+  if N = 0 then
+    Result := False
+  else
+    Result := (N and (N - 1)) = 0;
 end;
 
 // 判断一 64 位无符号整数是否 2 的整数次幂
 function IsUInt64PowerOf2(N: TUInt64): Boolean;
 begin
-  Result := (N and (N - 1)) = 0;
+  if N = 0 then
+    Result := False
+  else
+    Result := (N and (N - 1)) = 0;
 end;
 
 // 得到一比指定 32 位无符号整数数大或等的 2 的整数次幂，如溢出则返回 0
 function GetUInt32PowerOf2GreaterEqual(N: Cardinal): Cardinal;
 begin
+  if N = 0 then
+  begin
+    Result := 1;
+    Exit;
+  end;
+
   Result := N - 1;
   Result := Result or (Result shr 1);
   Result := Result or (Result shr 2);
@@ -5393,6 +5506,12 @@ end;
 // 得到一比指定 64 位无符号整数数大的 2 的整数次幂，如溢出则返回 0
 function GetUInt64PowerOf2GreaterEqual(N: TUInt64): TUInt64;
 begin
+  if N = 0 then
+  begin
+    Result := 1;
+    Exit;
+  end;
+
   Result := N - 1;
   Result := Result or (Result shr 1);
   Result := Result or (Result shr 2);
@@ -5408,9 +5527,31 @@ function IsInt32AddOverflow(A, B: Integer): Boolean;
 var
   C: Integer;
 begin
-  C := A + B;
-  Result := ((A > 0) and (B > 0) and (C < 0)) or   // 同符号且结果换号了说明出现了溢出
-    ((A < 0) and (B < 0) and (C > 0));
+  if (A = Low(Integer)) and (B = Low(Integer)) then
+    // Low + Low 真值为 -2^32，回绕后恰为 0，换号检测存在盲点，需特判
+    Result := True
+  else
+  begin
+    C := A + B;
+    Result := ((A > 0) and (B > 0) and (C < 0)) or   // 同符号且结果换号了说明出现了溢出
+      ((A < 0) and (B < 0) and (C > 0));
+  end;
+end;
+
+// 判断两个 32 位有符号整数相减是否溢出 32 位有符号整数范围
+function IsInt32SubOverflow(A, B: Integer): Boolean;
+var
+  C: Integer;
+begin
+  if B = Low(Integer) then
+    // A - Low 等价 A + 2^31，A >= 0 时溢出，A < 0 时结果落在 0..2^31-1 内
+    Result := A >= 0
+  else
+  begin
+    C := A - B;
+    Result := ((A >= 0) and (B < 0) and (C < 0)) or   // 正减负得负说明溢出
+      ((A < 0) and (B >= 0) and (C > 0));             // 负减正得正说明溢出
+  end;
 end;
 
 // 判断两个 32 位无符号整数相加是否溢出 32 位无符号整数上限
@@ -5419,20 +5560,54 @@ begin
   Result := (A + B) < A; // 无符号相加，结果只要小于任一个数就说明溢出了
 end;
 
+// 判断两个 32 位无符号整数相减是否下溢出 32 位无符号整数范围
+function IsUInt32SubOverflow(A, B: Cardinal): Boolean;
+begin
+  Result := A < B; // 无符号相减，被减数小于减数即下溢
+end;
+
 // 判断两个 64 位有符号整数相加是否溢出 64 位有符号整数上限
 function IsInt64AddOverflow(A, B: Int64): Boolean;
 var
   C: Int64;
 begin
-  C := A + B;
-  Result := ((A > 0) and (B > 0) and (C < 0)) or   // 同符号且结果换号了说明出现了溢出
-    ((A < 0) and (B < 0) and (C > 0));
+  if (A = Low(Int64)) and (B = Low(Int64)) then
+    // Low + Low 真值为 -2^64，回绕后恰为 0，换号检测存在盲点，需特判
+    Result := True
+  else
+  begin
+    C := A + B;
+    Result := ((A > 0) and (B > 0) and (C < 0)) or   // 同符号且结果换号了说明出现了溢出
+      ((A < 0) and (B < 0) and (C > 0));
+  end;
+end;
+
+// 判断两个 64 位有符号整数相减是否溢出 64 位有符号整数范围
+function IsInt64SubOverflow(A, B: Int64): Boolean;
+var
+  C: Int64;
+begin
+  if B = Low(Int64) then
+    // A - Low 等价 A + 2^63，A >= 0 时溢出，A < 0 时结果落在 0..2^63-1 内
+    Result := A >= 0
+  else
+  begin
+    C := A - B;
+    Result := ((A >= 0) and (B < 0) and (C < 0)) or   // 正减负得负说明溢出
+      ((A < 0) and (B >= 0) and (C > 0));             // 负减正得正说明溢出
+  end;
 end;
 
 // 判断两个 64 位无符号整数相加是否溢出 64 位无符号整数上限
 function IsUInt64AddOverflow(A, B: TUInt64): Boolean;
 begin
   Result := UInt64Compare(A + B, A) < 0; // 无符号相加，结果只要小于任一个数就说明溢出了
+end;
+
+// 判断两个 64 位无符号整数相减是否下溢出 64 位无符号整数范围
+function IsUInt64SubOverflow(A, B: TUInt64): Boolean;
+begin
+  Result := UInt64Compare(A, B) < 0; // 无符号相减，被减数小于减数即下溢
 end;
 
 function IsUInt64SubOverflowInt32(A: TUInt64; B: TUInt64): Boolean;
@@ -5486,8 +5661,14 @@ function IsInt32MulOverflow(A, B: Integer): Boolean;
 var
   T: Integer;
 begin
-  T := A * B;
-  Result := (B <> 0) and ((T div B) <> A);
+  if ((A = Low(Integer)) and (B = -1)) or ((B = Low(Integer)) and (A = -1)) then
+    // Low * -1 回绕后仍为 Low，且 (T div B) = A，下述除法检测存在盲点，需特判
+    Result := True
+  else
+  begin
+    T := A * B;
+    Result := (B <> 0) and ((T div B) <> A);
+  end;
 end;
 
 // 判断两个 32 位无符号整数相乘是否溢出 32 位无符号整数上限
@@ -5515,8 +5696,14 @@ function IsInt64MulOverflow(A, B: Int64): Boolean;
 var
   T: Int64;
 begin
-  T := A * B;
-  Result := (B <> 0) and ((T div B) <> A);
+  if ((A = Low(Int64)) and (B = -1)) or ((B = Low(Int64)) and (A = -1)) then
+    // Low * -1 回绕后仍为 Low，且 (T div B) = A，下述除法检测存在盲点，需特判
+    Result := True
+  else
+  begin
+    T := A * B;
+    Result := (B <> 0) and ((T div B) <> A);
+  end;
 end;
 
 // 指针类型转换成整型，支持 32/64 位
@@ -5630,20 +5817,20 @@ begin
     B := -B;
   end;
 
-  // 移位循环算
+  // 移位循环算，相加与加倍均用非负加法取模函数完成，不能用传统算法里
+  // A := A shl 1 后大于 N 再 mod N 的写法，模数大于 2^62 或乘数绝对值
+  // 大于等于 2^62 时左移会溢出变负
   while B <> 0 do
   begin
     if (B and 1) <> 0 then
-      Result := ((Result mod N) + (A mod N)) mod N;
+      Result := Int64NonNegativeAddMod(Result, A, N);
 
-    A := A shl 1;
-    if A >= N then
-      A := A mod N;
-
+    A := Int64NonNegativeAddMod(A, A, N);
     B := B shr 1;
   end;
 
-  if Neg then
+  // 结果为 0 时直接保持，避免 N - 0 误得 N
+  if Neg and (Result <> 0) then
     Result := N - Result;
 end;
 
@@ -5681,7 +5868,7 @@ begin
 end;
 
 // Int64 的非负整数指数幂
-function Int64NonNegativPower(N: Int64; Exp: Integer): Int64;
+function Int64NonNegativePower(N: Int64; Exp: Integer): Int64;
 var
   T: Int64;
 begin
@@ -5713,44 +5900,23 @@ begin
 end;
 
 function Int64NonNegativeRoot(N: Int64; Exp: Integer): Int64;
-var
-  I: Integer;
-  X: Int64;
-  X0, X1: Extended;
 begin
   if (Exp < 0) or (N < 0) then
     raise ERangeError.Create(SRangeError)
   else if Exp = 0 then
     raise EDivByZero.Create(SDivByZero)
-  else if (N = 0) or (N = 1) then
-    Result := N
-  else if Exp = 2 then
-    Result := UInt64Sqrt(N)
   else
   begin
-    // 牛顿迭代法求根
-    I := GetUInt64HighBits(N) + 1; // 得到大约 Log2 N 的值
-    I := (I div Exp) + 1;
-    X := 1 shl I;                  // 得到一个较大的 X0 值作为起始值
-
-    X0 := X;
-    X1 := X0 - (Power(X0, Exp) - N) / (Exp * Power(X0, Exp - 1));
-
-    while True do
-    begin
-      if (Trunc(X0) = Trunc(X1)) and (Abs(X0 - X1) < 0.001) then
-      begin
-        Result := Trunc(X1); // Trunc 只支持 Int64，超界了会出错
-        Exit;
-      end;
-
-      X0 := X1;
-      X1 := X0 - (Power(X0, Exp) - N) / (Exp * Power(X0, Exp - 1));
-    end;
+    // 复用 UInt64 的整数二分实现，避免浮点牛顿迭代的精度误差
+{$IFDEF COMPILER5}
+    Result := UInt64NonNegativeRoot(TUInt64(N), Exp);
+{$ELSE}
+    Result := Int64(UInt64NonNegativeRoot(TUInt64(N), Exp));
+{$ENDIF}
   end;
 end;
 
-function UInt64NonNegativPower(N: TUInt64; Exp: Integer): TUInt64;
+function UInt64NonNegativePower(N: TUInt64; Exp: Integer): TUInt64;
 var
   T, RL, RH: TUInt64;
 begin
@@ -5930,6 +6096,75 @@ end;
 
 {$IFDEF COMPILER5}
 
+procedure CnGetMem(var P; Size: Integer);
+begin
+  if (FHeap = 0) or (FHeap = INVALID_HANDLE_VALUE) then
+    raise ECnNativeException.Create(SCnErrorNoHeap);
+
+  Pointer(P) := HeapAlloc(FHeap, 0, Size);
+end;
+
+procedure CnFreeMem(var P);
+begin
+  if (FHeap = 0) or (FHeap = INVALID_HANDLE_VALUE) then
+    raise ECnNativeException.Create(SCnErrorNoHeap);
+
+  if Pointer(P) <> nil then
+  begin
+    HeapFree(FHeap, 0, Pointer(P));
+    Pointer(P) := nil;
+  end;
+end;
+
+procedure CnReallocMem(var P; Size: Integer);
+var
+  NewP: Pointer;
+begin
+  if (FHeap = 0) or (FHeap = INVALID_HANDLE_VALUE) then
+    raise ECnNativeException.Create(SCnErrorNoHeap);
+
+  if Size = 0 then
+  begin
+    if Pointer(P) <> nil then
+    begin
+      HeapFree(FHeap, 0, Pointer(P));
+      Pointer(P) := nil;
+    end;
+  end
+  else if Pointer(P) = nil then
+    Pointer(P) := HeapAlloc(FHeap, 0, Size)
+  else
+  begin
+    NewP := HeapReAlloc(FHeap, 0, Pointer(P), Size);
+    if NewP = nil then // 失败时原块仍有效，不能把 nil 赋回 P，否则原块泄漏
+      raise EOutOfMemory.Create(SCnErrorOutOfMemory);
+    Pointer(P) := NewP;
+  end;
+end;
+
+function CnGetMemory(Size: Integer): Pointer;
+begin
+  if (FHeap = 0) or (FHeap = INVALID_HANDLE_VALUE) then
+    raise ECnNativeException.Create(SCnErrorNoHeap);
+
+  Result := HeapAlloc(FHeap, 0, Size);
+end;
+
+procedure CnFreeMemory(P: Pointer);
+begin
+  if (FHeap = 0) or (FHeap = INVALID_HANDLE_VALUE) then
+    raise ECnNativeException.Create(SCnErrorNoHeap);
+
+  if P <> nil then
+    HeapFree(FHeap, 0, P);
+end;
+
+function CnReallocMemory(P: Pointer; Size: Integer): Pointer;
+begin
+  Result := P;
+  CnReallocMem(Result, Size);
+end;
+
 function BoolToStr(Value: Boolean; UseBoolStrs: Boolean): string;
 begin
   if UseBoolStrs then
@@ -5983,5 +6218,8 @@ end;
 
 initialization
   FByteOrderIsBigEndian := CurrentByteOrderIsBigEndian;
+{$IFDEF COMPILER5}
+  FHeap := GetProcessHeap;
+{$ENDIF}
 
 end.

@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -369,7 +370,7 @@ function SHA224StringA(const Str: AnsiString): TCnSHA224Digest;
 
 function SHA224StringW(const Str: WideString): TCnSHA224Digest;
 {* 对 WideString 类型数据进行 SHA224 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -389,7 +390,7 @@ function SHA256StringA(const Str: AnsiString): TCnSHA256Digest;
 
 function SHA256StringW(const Str: WideString): TCnSHA256Digest;
 {* 对 WideString 类型数据进行 SHA256 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -409,7 +410,7 @@ function SHA384StringA(const Str: AnsiString): TCnSHA384Digest;
 
 function SHA384StringW(const Str: WideString): TCnSHA384Digest;
 {* 对 WideString 类型数据进行 SHA384 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -429,7 +430,7 @@ function SHA512StringA(const Str: AnsiString): TCnSHA512Digest;
 
 function SHA512StringW(const Str: WideString): TCnSHA512Digest;
 {* 对 WideString 类型数据进行 SHA512 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -449,7 +450,7 @@ function SHA512_224StringA(const Str: AnsiString): TCnSHA512_224Digest;
 
 function SHA512_224StringW(const Str: WideString): TCnSHA512_224Digest;
 {* 对 WideString 类型数据进行 SHA512_224 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -469,7 +470,7 @@ function SHA512_256StringA(const Str: AnsiString): TCnSHA512_256Digest;
 
 function SHA512_256StringW(const Str: WideString): TCnSHA512_256Digest;
 {* 对 WideString 类型数据进行 SHA512_256 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -1242,6 +1243,9 @@ function SHA512_256HmacBytes(const Key: TBytes; const Data: TBytes): TCnSHA512_2
 
 implementation
 
+uses
+  CnFileUtils;
+
 const
   HMAC_SHA2_224_256_BLOCK_SIZE_BYTE = 64;
   HMAC_SHA2_384_512_BLOCK_SIZE_BYTE = 128;
@@ -1582,13 +1586,21 @@ var
 {$ENDIF}
 begin
 {$IFDEF MSWINDOWS}
+{$IFDEF COMPILER5}
+  CnGetMem(Content, CharLength * SizeOf(WideChar));
+{$ELSE}
   GetMem(Content, CharLength * SizeOf(WideChar));
+{$ENDIF}
   try
     iLen := WideCharToMultiByte(0, 0, Input, CharLength, // 代码页默认用 0
       PAnsiChar(Content), CharLength * SizeOf(WideChar), nil, nil);
     SHA256Update(Context, Content, iLen);
   finally
+{$IFDEF COMPILER5}
+    CnFreeMem(Content);
+{$ELSE}
     FreeMem(Content);
+{$ENDIF}
   end;
 {$ELSE}  // MacOS 下直接把 UnicodeString 转成 AnsiString 计算，不支持非 Windows 非 Unicode 平台
   S := StrNew(Input);
@@ -1751,13 +1763,21 @@ var
 {$ENDIF}
 begin
 {$IFDEF MSWINDOWS}
+{$IFDEF COMPILER5}
+  CnGetMem(Content, CharLength * SizeOf(WideChar));
+{$ELSE}
   GetMem(Content, CharLength * SizeOf(WideChar));
+{$ENDIF}
   try
     iLen := WideCharToMultiByte(0, 0, Input, CharLength, // 代码页默认用 0
       PAnsiChar(Content), CharLength * SizeOf(WideChar), nil, nil);
     SHA512Update(Context, Content, iLen);
   finally
+{$IFDEF COMPILER5}
+    CnFreeMem(Content);
+{$ELSE}
     FreeMem(Content);
+{$ENDIF}
   end;
 {$ELSE}  // MacOS 下直接把 UnicodeString 转成 AnsiString 计算，不支持非 Windows 非 Unicode 平台
   S := StrNew(Input);
@@ -2409,48 +2429,66 @@ var
   end;
 
 begin
+  FillChar(D, SizeOf(D), 0);
   Result := False;
   Size := Stream.Size;
   SavePos := Stream.Position;
   TotalBytes := 0;
   CancelCalc := False;
   _SHAInit;
-  if Size = 0 then
-  begin
-    _SHAFinal;
-    _CopyResult;
-    Result := True;
-    Exit;
-  end;
-  if Size < BufSize then
-    BufLen := Size
-  else
-    BufLen := BufSize;
- 
-  GetMem(Buf, BufLen);
   try
-    Stream.Position := 0;
-    repeat
-      ReadBytes := Stream.Read(Buf^, BufLen);
-      if ReadBytes <> 0 then
-      begin
-        Inc(TotalBytes, ReadBytes);
-        _SHAUpdate;
+    if Size = 0 then
+    begin
+      _SHAFinal;
+      _CopyResult;
+      Result := True;
+      Exit;
+    end;
+    if Size < BufSize then
+      BufLen := Size
+    else
+      BufLen := BufSize;
 
-        if Assigned(CallBack) then
+  {$IFDEF COMPILER5}
+    CnGetMem(Buf, BufLen);
+  {$ELSE}
+    GetMem(Buf, BufLen);
+  {$ENDIF}
+    try
+      Stream.Position := 0;
+      repeat
+        ReadBytes := Stream.Read(Buf^, BufLen);
+        if ReadBytes <> 0 then
         begin
-          CallBack(Size, TotalBytes, CancelCalc);
-          if CancelCalc then
-            Exit;
+          Inc(TotalBytes, ReadBytes);
+          _SHAUpdate;
+
+          if Assigned(CallBack) then
+          begin
+            CallBack(Size, TotalBytes, CancelCalc);
+            if CancelCalc then
+              Exit;
+          end;
         end;
-      end;
-    until (ReadBytes = 0) or (TotalBytes = Size);
-    _SHAFinal;
-    _CopyResult;
-    Result := True;
+      until (ReadBytes = 0) or (TotalBytes = Size);
+      _SHAFinal;
+      _CopyResult;
+      Result := True;
+    finally
+  {$IFDEF COMPILER5}
+      CnFreeMem(Buf);
+  {$ELSE}
+      FreeMem(Buf, BufLen);
+  {$ENDIF}
+      Stream.Position := SavePos;
+    end;
   finally
-    FreeMem(Buf, BufLen);
-    Stream.Position := SavePos;
+    MemorySafeZero(@Context224, SizeOf(Context224));
+    MemorySafeZero(@Context256, SizeOf(Context256));
+    MemorySafeZero(@Context384, SizeOf(Context384));
+    MemorySafeZero(@Context512, SizeOf(Context512));
+    MemorySafeZero(@Context512_224, SizeOf(Context512_224));
+    MemorySafeZero(@Context512_256, SizeOf(Context512_256));
   end;
 end;
 
@@ -2512,37 +2550,6 @@ var
 begin
   InternalSHAStream(Stream, CN_CRYPTO_STREAM_BUF_SIZE, Dig, stSHA2_512_256, CallBack);
   Move(Dig[0], Result[0], SizeOf(TCnSHA512_256Digest));
-end;
-
-function FileSizeIsLargeThanMaxOrCanNotMap(const AFileName: string; out IsEmpty: Boolean): Boolean;
-{$IFDEF MSWINDOWS}
-var
-  H: THandle;
-  Info: BY_HANDLE_FILE_INFORMATION;
-  Rec: Int64Rec;
-{$ENDIF}
-begin
-{$IFDEF MSWINDOWS}
-  Result := False;
-  IsEmpty := False;
-  H := CreateFile(PChar(AFileName), GENERIC_READ, FILE_SHARE_READ, nil,
-    OPEN_EXISTING, 0, 0);
-  if H = INVALID_HANDLE_VALUE then
-    Exit;
-  try
-    if not GetFileInformationByHandle(H, Info) then
-      Exit;
-  finally
-    CloseHandle(H);
-  end;
-  Rec.Lo := Info.nFileSizeLow;
-  Rec.Hi := Info.nFileSizeHigh;
-  Result := (Rec.Hi > 0) or (Rec.Lo > CN_CRYPTO_MAX_FILE_SIZE_MAPPING);
-  IsEmpty := (Rec.Hi = 0) and (Rec.Lo = 0);
-{$ELSE}
-  Result := True; // 非 Windows 平台返回 True，表示不 Mapping
-  IsEmpty := False;
-{$ENDIF}
 end;
 
 function InternalSHAFile(const FileName: string; SHA2Type: TSHA2Type;
@@ -2694,7 +2701,9 @@ begin
       finally
         CloseHandle(FileHandle);
       end;
-    end;
+    end
+    else
+      raise EFOpenError.CreateFmt(SCnErrorOpenFileFmt, [FileName, SysErrorMessage(GetLastError)]);
     _SHAFinal;
     _CopyResult(Result);
 {$ENDIF}

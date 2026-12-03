@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -18,13 +19,6 @@
 {                                                                              }
 {******************************************************************************}
 
-{ -----------------------------------------------------------------------------}
-{ uTBase64 v1.0 - Simple Base64 encoding/decoding class                        }
-{ Base64 described in RFC2045, Page 24, (w) 1996 Freed & Borenstein            }
-{ Delphi implementation (w) 1999 Dennis D. Spreen (dennis@spreendigital.de)    }
-{ This unit is freeware. Just drop me a line if this unit is useful for you.   }
-{ -----------------------------------------------------------------------------}
-
 unit CnBase64;
 {* |<PRE>
 ================================================================================
@@ -33,7 +27,7 @@ unit CnBase64;
 * 单元作者：詹葵（Solin） solin@21cn.com; http://www.ilovezhuzhu.net
 *           wr960204
 *           CnPack 开发组 (master@cnpack.org)
-*           部分内容基于 Dennis D. Spreen 的 UTBASE64.pas 改写，保留原有版权信息。
+*           部分内容基于 Dennis D. Spreen 的 UTBASE64.pas 改写，并补充大量功能。
 * 备    注：本单元实现了标准 Base64 与 Base64URL 的编码与解码功能，以及 RFC 4648 中的
 *           Base32 编码解码功能（Base16 即大写 HEX，无需额外实现）。
 *
@@ -47,7 +41,10 @@ unit CnBase64;
 * 开发平台：PWin2003Std + Delphi 6.0
 * 兼容测试：暂未进行
 * 本 地 化：该单元无需本地化处理
-* 修改记录：2026.10.05 V1.8
+* 修改记录：2026.10.16 V1.9
+*               修正空输入编码返回长度错误的问题：空输入编码按 RFC 4648 第 10 节
+*               约定成功返回空串（BASE64("") = ""、BASE32("") = ""）
+*           2026.10.05 V1.8
 *               将 FixZero 参数默认改为 False
 *           2026.05.11 V1.7
 *               加入 Base32 的编解码实现
@@ -344,7 +341,7 @@ var
     Byte('='), 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00,
     00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00,
     00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 62, 00, 62, 00, 63,  // 这里的第一个 62、和 63 是 + 和 /，因而 - 补上 62
-    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 00, 00, 00, 00, 00, 00,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 00, 00, 00, 64, 00, 00,
     00, 00, 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14,
     15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 00, 00, 00, 00, 63,  // _ 补上 63
     00, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
@@ -367,7 +364,15 @@ var
   X1, X2, X3, X4: AnsiChar;
   XT: Byte;
 begin
-  if (InputData = nil) or (DataByteLen <= 0) then
+  // RFC 4648 第 10 节：BASE64("") = ""，空输入按成功处理并返回空串
+  if DataByteLen = 0 then
+  begin
+    OutputData := '';
+    Result := ECN_BASE64_OK;
+    Exit;
+  end;
+
+  if (InputData = nil) or (DataByteLen < 0) then
   begin
     Result := ECN_BASE64_LENGTH;
     Exit;
@@ -485,7 +490,7 @@ var
 begin
   Mem := TMemoryStream.Create;
   try
-    Mem.CopyFrom(InputData, InputData.Size);
+    Mem.CopyFrom(InputData, InputData.Size - InputData.Position);
     Result := Base64Encode(Mem.Memory, Mem.Size, OutputData, URL);
   finally
     Mem.Free;
@@ -497,7 +502,10 @@ begin
   if InputData <> '' then
     Result := Base64Encode(@InputData[1], Length(InputData), OutputData, URL)
   else
-    Result := ECN_BASE64_LENGTH;
+  begin
+    OutputData := '';
+    Result := ECN_BASE64_OK;
+  end;
 end;
 
 function Base64Encode(const InputData: TBytes; var OutputData: string; URL: Boolean): Integer;
@@ -505,7 +513,10 @@ begin
   if Length(InputData) > 0 then
     Result := Base64Encode(@InputData[0], Length(InputData), OutputData, URL)
   else
-    Result := ECN_BASE64_LENGTH;
+  begin
+    OutputData := '';
+    Result := ECN_BASE64_OK;
+  end;
 end;
 
 function Base64Decode(const InputData: string; OutputData: TStream; FixZero: Boolean): Integer;
@@ -526,7 +537,7 @@ function Base64Decode(const InputData: string; out OutputData: TBytes;
 var
   SrcLen, DstLen, Times, I: Integer;
   X1, X2, X3, X4, XT: Byte;
-  C, ToDec: Integer;
+  C: Integer;
   Data: AnsiString;
 
   function FilterLine(const Source: AnsiString): AnsiString;
@@ -537,7 +548,11 @@ var
     FL := Length(Source);
     if FL > 0 then
     begin
+{$IFDEF COMPILER5}
+      CnGetMem(P, FL);
+{$ELSE}
       GetMem(P, FL);                   // 一次分配整块内存,避免一次次字符串相加,一次次释放分配内存
+{$ENDIF}
       PP := P;
       FillChar(P^, FL, 0);
       for I := 1 to FL do
@@ -549,17 +564,21 @@ var
         end;
       end;
       SetString(Result, P, PP - P);        // 截取有效部分
+{$IFDEF COMPILER5}
+      CnFreeMem(P);
+{$ELSE}
       FreeMem(P);
+{$ENDIF}
     end;
   end;
 
 begin
+  OutPutData := nil;
   if InputData = '' then
   begin
     Result := ECN_BASE64_OK;
     Exit;
   end;
-  OutPutData := nil;
 
   // 在 D5 下不知道怎么的不能用 AnsiString(InputData)，可能会出内存错误，于是区分开来
   if FilterDecodeInput then
@@ -584,7 +603,6 @@ begin
   // （SrcLen=0 时访问 Data[0]），将触发空指针访问崩溃，且可被外部构造的输入远程触发。
   if Data = '' then
   begin
-    SetLength(OutputData, 0);
     Result := ECN_BASE64_OK;
     Exit;
   end;
@@ -595,16 +613,6 @@ begin
 
   SrcLen := Length(Data);
   DstLen := SrcLen * 3 div 4;
-  ToDec := 0;
-
-  // 尾部有一个等号意味着原始数据补了个 #0，两个等号意味着补了两个 #0，需要去掉也就是缩短长度
-  // 注意这不等同于原始数据的尾部是 #0 的情况，后者无须去掉
-  if Data[SrcLen] = '=' then
-  begin
-    Inc(ToDec);
-    if (SrcLen > 1) and (Data[SrcLen - 1] = '=') then
-      Inc(ToDec);
-  end;
 
   SetLength(OutputData, DstLen);  // 一次分配整块内存,避免一次次字符串相加,一次次释放分配内存
   Times := SrcLen div 4;
@@ -636,12 +644,8 @@ begin
     Inc(C);
   end;
 
-  // 根据补的等号数目决定是否删除尾部 #0（补 DstLen > 0 条件防止空输出数组时的负下标访问）
-  while (ToDec > 0) and (DstLen > 0) and (OutputData[DstLen - 1] = 0) do
-  begin
-    Dec(ToDec);
-    Dec(DstLen);
-  end;
+  // Break 已保证只写出有效数据，直接采用实际长度
+  DstLen := C;
   SetLength(OutputData, DstLen);
 
   // 再根据外部要求删除尾部的 #0，其实无太大的实质性作用
@@ -694,7 +698,7 @@ end;
 
 function Base64IsStrictText(const InputData: string; AllowURLSafe: Boolean): Boolean;
 var
-  I, EqPos: Integer;
+  I, EqPos, PadCount: Integer;
   Ch: Char;
 begin
   Result := False;
@@ -730,8 +734,23 @@ begin
       if InputData[I] <> '=' then
         Exit;
 
-    if (Length(InputData) - EqPos + 1) > 2 then
+    PadCount := Length(InputData) - EqPos + 1;
+    if PadCount > 2 then
       Exit;
+
+    // 等号前的最后一个数据字符，被填充位占用的低位必须为 0
+    if PadCount = 2 then
+    begin
+      if EqPos < 3 then
+        Exit;
+      if (DecodeTable64[Byte(InputData[EqPos - 1])] and $0F) <> 0 then
+        Exit;
+    end
+    else if PadCount = 1 then
+    begin
+      if (DecodeTable64[Byte(InputData[EqPos - 1])] and $03) <> 0 then
+        Exit;
+    end;
   end;
 
   Result := True;
@@ -744,7 +763,15 @@ var
   B0, B1, B2, B3, B4: Byte;
   Chars: array[0..7] of Byte;
 begin
-  if (InputData = nil) or (DataByteLen <= 0) then
+  // RFC 4648 第 10 节：BASE32("") = ""，空输入按成功处理并返回空串
+  if DataByteLen = 0 then
+  begin
+    OutputData := '';
+    Result := ECN_BASE32_OK;
+    Exit;
+  end;
+
+  if (InputData = nil) or (DataByteLen < 0) then
   begin
     Result := ECN_BASE32_LENGTH;
     Exit;
@@ -825,7 +852,7 @@ var
 begin
   Mem := TMemoryStream.Create;
   try
-    Mem.CopyFrom(InputData, InputData.Size);
+    Mem.CopyFrom(InputData, InputData.Size - InputData.Position);
     Result := Base32Encode(Mem.Memory, Mem.Size, OutputData);
   finally
     Mem.Free;
@@ -837,7 +864,10 @@ begin
   if InputData <> '' then
     Result := Base32Encode(@InputData[1], Length(InputData), OutputData)
   else
-    Result := ECN_BASE32_LENGTH;
+  begin
+    OutputData := '';
+    Result := ECN_BASE32_OK;
+  end;
 end;
 
 function Base32Encode(const InputData: TBytes; var OutputData: string): Integer;
@@ -845,7 +875,10 @@ begin
   if Length(InputData) > 0 then
     Result := Base32Encode(@InputData[0], Length(InputData), OutputData)
   else
-    Result := ECN_BASE32_LENGTH;
+  begin
+    OutputData := '';
+    Result := ECN_BASE32_OK;
+  end;
 end;
 
 function Base32Decode(const InputData: string; out OutputData: TBytes): Integer;
@@ -865,7 +898,11 @@ var
     FL := Length(Source);
     if FL > 0 then
     begin
+{$IFDEF COMPILER5}
+      CnGetMem(P, FL);
+{$ELSE}
       GetMem(P, FL);
+{$ENDIF}
       PP := P;
       FillChar(P^, FL, 0);
       for I := 1 to FL do
@@ -880,7 +917,11 @@ var
         end;
       end;
       SetString(Result, P, PP - P);
+{$IFDEF COMPILER5}
+      CnFreeMem(P);
+{$ELSE}
       FreeMem(P);
+{$ENDIF}
     end;
   end;
 

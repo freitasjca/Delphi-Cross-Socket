@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -24,15 +25,18 @@ unit CnSM3;
 * 软件名称：开发包基础库
 * 单元名称：国家商用密码 SM3 杂凑算法实现单元
 * 单元作者：CnPack 开发组（master@cnpack.org)
-*           参考国密算法公开文档《SM3 Cryptographic Hash Algorith》
+*           参考国密算法公开文档《SM3 Cryptographic Hash Algorithm》
 *           http://www.oscca.gov.cn/UpFile/20101222141857786.pdf
 *           并参考了部分 goldboar 的 C 代码
 * 备    注：本单元实现了国家商用密码 SM3 杂凑算法及对应的 HMAC 算法。
-*           实现过程参考国密算法公开文档《SM3 Cryptographic Hash Algorith》。
+*           实现过程参考国密算法公开文档《SM3 Cryptographic Hash Algorithm》。
 * 开发平台：Windows 7 + Delphi 5.0
 * 兼容测试：PWin9X/2000/XP/7 + Delphi 5/6
 * 本 地 化：该单元中的字符串均符合本地化处理方式
-* 修改记录：2019.12.12 V1.2
+* 修改记录：2026.10.24 V1.3
+*               循环移位量显式归一到 0..31：原实现在 x86 族因移位掩蔽恰好
+*               正确，但 AArch32 等平台移位超宽会得到 0，属未定义行为
+*           2019.12.12 V1.2
 *               支持 TBytes
 *           2019.04.15 V1.1
 *               支持 Win32/Win64/MacOS
@@ -118,7 +122,7 @@ function SM3StringA(const Str: AnsiString): TCnSM3Digest;
 
 function SM3StringW(const Str: WideString): TCnSM3Digest;
 {* 对 WideString 类型字符串进行转换并进行 SM3 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -248,7 +252,7 @@ procedure SM3Hmac(Key: PAnsiChar; KeyByteLength: Integer; Input: PAnsiChar;
 }
 
 function SM3HmacBytes(const Key: TBytes; const Data: TBytes): TCnSM3Digest;
-{* 对字节数组进行基于 MD5 的 HMAC 计算。
+{* 对字节数组进行基于 SM3 的 HMAC 计算。
 
    参数：
      const Key: TBytes                    - 待参与 SM3 计算的密钥字节数组
@@ -258,6 +262,9 @@ function SM3HmacBytes(const Key: TBytes; const Data: TBytes): TCnSM3Digest;
 }
 
 implementation
+
+uses
+  CnFileUtils;
 
 const
   SM3Padding: array[0..63] of Byte =
@@ -324,13 +331,15 @@ end;
 
 function SM3Shl(X: Cardinal; N: Integer): Cardinal; {$IFDEF SUPPORT_INLINE} inline; {$ENDIF}
 begin
-  Result := (X and $FFFFFFFF) shl N;
+  // N 归一到 0..31：x86 族移位按 mod 32 掩蔽恰好正确，但 AArch32 下超过 32 位
+  // 的移位结果为 0，且 Pascal 层面超出位宽属于未定义行为，显式归一保证跨平台一致
+  Result := X shl (N and 31);
 end;
 
 // 循环左移。注意 N 为 0 或 32 时返回值仍为 X，N 为 33 时返回值等于 N 为 1 时的返回值
 function ROTL(X: Cardinal; N: Integer): Cardinal; {$IFDEF SUPPORT_INLINE} inline; {$ENDIF}
 begin
-  Result := SM3Shl(X, N) or (X shr (32 - N));
+  Result := SM3Shl(X, N) or (X shr ((32 - (N and 31)) and 31));
 end;
 
 function P0(X: Cardinal): Cardinal; {$IFDEF SUPPORT_INLINE} inline; {$ENDIF}
@@ -463,13 +472,21 @@ var
 {$ENDIF}
 begin
 {$IFDEF MSWINDOWS}
+{$IFDEF COMPILER5}
+  CnGetMem(pContent, CharLength * SizeOf(WideChar));
+{$ELSE}
   GetMem(pContent, CharLength * SizeOf(WideChar));
+{$ENDIF}
   try
     iLen := WideCharToMultiByte(0, 0, Input, CharLength, // 代码页默认用 0
       PAnsiChar(pContent), CharLength * SizeOf(WideChar), nil, nil);
     SM3Update(Context, pContent, iLen);
   finally
+{$IFDEF COMPILER5}
+    CnFreeMem(pContent);
+{$ELSE}
     FreeMem(pContent);
+{$ENDIF}
   end;
 {$ELSE}  // MacOS 下直接把 UnicodeString 转成 AnsiString 计算，不支持非 Windows 非 Unicode 平台
   S := StrNew(Input);
@@ -687,73 +704,58 @@ var
   SavePos: Int64;
   CancelCalc: Boolean;
 begin
+  FillChar(D, SizeOf(D), 0);
   Result := False;
   Size := Stream.Size;
   SavePos := Stream.Position;
   TotalBytes := 0;
   CancelCalc := False;
   SM3Init(Context);
-  if Size = 0 then
-  begin
-    SM3Final(Context, D);
-    Result := True;
-    Exit;
-  end;
-  if Size < BufSize then
-    BufLen := Size
-  else
-    BufLen := BufSize;
-
-  GetMem(Buf, BufLen);
   try
-    Stream.Position := 0;
-    repeat
-      ReadBytes := Stream.Read(Buf^, BufLen);
-      if ReadBytes <> 0 then
-      begin
-        Inc(TotalBytes, ReadBytes);
-        SM3Update(Context, Buf, ReadBytes);
-        if Assigned(CallBack) then
+    if Size = 0 then
+    begin
+      SM3Final(Context, D);
+      Result := True;
+      Exit;
+    end;
+    if Size < BufSize then
+      BufLen := Size
+    else
+      BufLen := BufSize;
+
+  {$IFDEF COMPILER5}
+    CnGetMem(Buf, BufLen);
+  {$ELSE}
+    GetMem(Buf, BufLen);
+  {$ENDIF}
+    try
+      Stream.Position := 0;
+      repeat
+        ReadBytes := Stream.Read(Buf^, BufLen);
+        if ReadBytes <> 0 then
         begin
-          CallBack(Size, TotalBytes, CancelCalc);
-          if CancelCalc then Exit;
+          Inc(TotalBytes, ReadBytes);
+          SM3Update(Context, Buf, ReadBytes);
+          if Assigned(CallBack) then
+          begin
+            CallBack(Size, TotalBytes, CancelCalc);
+            if CancelCalc then Exit;
+          end;
         end;
-      end;
-    until (ReadBytes = 0) or (TotalBytes = Size);
-    SM3Final(Context, D);
-    Result := True;
+      until (ReadBytes = 0) or (TotalBytes = Size);
+      SM3Final(Context, D);
+      Result := True;
+    finally
+  {$IFDEF COMPILER5}
+      CnFreeMem(Buf);
+  {$ELSE}
+      FreeMem(Buf, BufLen);
+  {$ENDIF}
+      Stream.Position := SavePos;
+    end;
   finally
-    FreeMem(Buf, BufLen);
-    Stream.Position := SavePos;
+    MemorySafeZero(@Context, SizeOf(Context));
   end;
-end;
-
-function FileSizeIsLargeThanMaxOrCanNotMap(const FileName: string; out IsEmpty: Boolean): Boolean;
-{$IFDEF MSWINDOWS}
-var
-  H: THandle;
-  Info: BY_HANDLE_FILE_INFORMATION;
-  Rec : Int64Rec;
-{$ENDIF}
-begin
-{$IFDEF MSWINDOWS}
-  Result := False;
-  IsEmpty := False;
-  H := CreateFile(PChar(FileName), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, 0, 0);
-  if H = INVALID_HANDLE_VALUE then Exit;
-  try
-    if not GetFileInformationByHandle(H, Info) then Exit;
-  finally
-    CloseHandle(H);
-  end;
-  Rec.Lo := Info.nFileSizeLow;
-  Rec.Hi := Info.nFileSizeHigh;
-  Result := (Rec.Hi > 0) or (Rec.Lo > CN_CRYPTO_MAX_FILE_SIZE_MAPPING);
-  IsEmpty := (Rec.Hi = 0) and (Rec.Lo = 0);
-{$ELSE}
-  Result := True; // 非 Windows 平台返回 True，表示不 Mapping
-  IsEmpty := False;
-{$ENDIF}
 end;
 
 function SM3File(const FileName: string;
@@ -771,7 +773,7 @@ begin
   FileIsZeroSize := False;
   if FileSizeIsLargeThanMaxOrCanNotMap(FileName, FileIsZeroSize) then
   begin
-    // 大于 2G 的文件可能 Map 失败，或非 Windows 平台，，采用流方式循环处理
+    // 大于 2G 的文件可能 Map 失败，或非 Windows 平台，采用流方式循环处理
     Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
     try
       InternalSM3Stream(Stream, CN_CRYPTO_STREAM_BUF_SIZE, Result, CallBack);
@@ -818,7 +820,9 @@ begin
       finally
         CloseHandle(FileHandle);
       end;
-    end;
+    end
+    else
+      raise EFOpenError.CreateFmt(SCnErrorOpenFileFmt, [FileName, SysErrorMessage(GetLastError)]);
     SM3Final(Context, Result);
 {$ENDIF}
   end;

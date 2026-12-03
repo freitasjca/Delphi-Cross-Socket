@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -342,7 +343,7 @@ function SHA3_224StringA(const Str: AnsiString): TCnSHA3_224Digest;
 
 function SHA3_224StringW(const Str: WideString): TCnSHA3_224Digest;
 {* 对 WideString 类型数据进行 SHA3_224 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -362,7 +363,7 @@ function SHA3_256StringA(const Str: AnsiString): TCnSHA3_256Digest;
 
 function SHA3_256StringW(const Str: WideString): TCnSHA3_256Digest;
 {* 对 WideString类型数据进行 SHA3_256 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -382,7 +383,7 @@ function SHA3_384StringA(const Str: AnsiString): TCnSHA3_384Digest;
 
 function SHA3_384StringW(const Str: WideString): TCnSHA3_384Digest;
 {* 对 WideString 类型数据进行 SHA3_384 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -402,7 +403,7 @@ function SHA3_512StringA(const Str: AnsiString): TCnSHA3_512Digest;
 
 function SHA3_512StringW(const Str: WideString): TCnSHA3_512Digest;
 {* 对 WideString 类型数据进行 SHA512 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -427,7 +428,7 @@ function SHAKE128StringW(const Str: WideString;
   DigestByteLength: Cardinal = CN_SHAKE128_DEF_DIGEST_BYTE_LENGTH): TBytes;
 {* 对 WideString 类型数据进行杂凑长度可变的直接 SHAKE128 计算，
    返回长度为 DigestByteLength 的字节数组作为杂凑结果。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -451,7 +452,7 @@ function SHAKE256StringA(const Str: AnsiString; DigestByteLength: Cardinal = CN_
 function SHAKE256StringW(const Str: WideString; DigestByteLength: Cardinal = CN_SHAKE256_DEF_DIGEST_BYTE_LENGTH): TBytes;
 {* 对 WideString 类型数据进行杂凑长度可变的直接 SHAKE256 计算，
    返回长度为 DigestByteLength 的字节数组作为杂凑结果。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -1027,7 +1028,7 @@ function SHAKE256Print(const Digest: TBytes): string;
 {* 以十六进制格式输出 SHAKE256 杂凑值。
 
    参数：
-     const Digest: TBytes                 - 指定的 SHAKE128 杂凑值
+     const Digest: TBytes                 - 指定的 SHAKE256 杂凑值
 
    返回值：string                         - 返回十六进制字符串
 }
@@ -1251,6 +1252,9 @@ function SHA3_512HmacBytes(const Key: TBytes; const Data: TBytes): TCnSHA3_512Di
 
 implementation
 
+uses
+  CnFileUtils;
+
 type
   TSHA3Type = (stSHA3_224, stSHA3_256, stSHA3_384, stSHA3_512, stSHAKE128, stSHAKE256);
 
@@ -1309,22 +1313,24 @@ end;
 
 // 一轮 SHA3 计算，输入是 Block 内容，输出是 State 内容
 procedure SHA3_Transform(var Context: TCnSHA3Context);
-type
-  PUInt64Array = ^TUInt64Array;
-  TUInt64Array = array[0..4095] of TUInt64;
 var
   I, J, R, L: Integer;
-  P: PUInt64Array;
   T: TUInt64;
   BC: array[0..4] of TUInt64;
 begin
-  P := PUInt64Array(@(Context.Block[0]));
+  // FIPS 202 规定消息按小端组装为 lane，显式拼装以保证大端平台正确
   I := 0;
+  J := 0;
   L := Integer(Context.BlockLen div 8);
   while I < L do
   begin
-    Context.State[I] := Context.State[I] xor P^[I];
+    Context.State[I] := Context.State[I] xor
+      (TUInt64(Context.Block[J]) or (TUInt64(Context.Block[J + 1]) shl 8)
+      or (TUInt64(Context.Block[J + 2]) shl 16) or (TUInt64(Context.Block[J + 3]) shl 24)
+      or (TUInt64(Context.Block[J + 4]) shl 32) or (TUInt64(Context.Block[J + 5]) shl 40)
+      or (TUInt64(Context.Block[J + 6]) shl 48) or (TUInt64(Context.Block[J + 7]) shl 56));
     Inc(I);
+    Inc(J, 8);
   end;
 
   for R := 0 to Context.Round - 1 do
@@ -1454,13 +1460,21 @@ var
 {$ENDIF}
 begin
 {$IFDEF MSWINDOWS}
+{$IFDEF COMPILER5}
+  CnGetMem(Content, CharLength * SizeOf(WideChar));
+{$ELSE}
   GetMem(Content, CharLength * SizeOf(WideChar));
+{$ENDIF}
   try
     Len := WideCharToMultiByte(0, 0, Input, CharLength, // 代码页默认用 0
       PAnsiChar(Content), CharLength * SizeOf(WideChar), nil, nil);
     SHA3Update(Context, Content, Len);
   finally
+{$IFDEF COMPILER5}
+    CnFreeMem(Content);
+{$ELSE}
     FreeMem(Content);
+{$ENDIF}
   end;
 {$ELSE}  // MacOS 下直接把 UnicodeString 转成 AnsiString 计算，不支持非 Windows 非 Unicode 平台
   S := StrNew(Input);
@@ -1470,6 +1484,23 @@ begin
 end;
 
 // SHA3_224/256/384/512 专用
+// 按 FIPS 202 规定的小端字节序，从 Keccak 状态的 StartOffset 字节处取 Count 字节到 Dest
+procedure SHA3StateToBytes(const Context: TCnSHA3Context; StartOffset, Count: Cardinal;
+  Dest: Pointer);
+var
+  I: Integer;
+  B: Cardinal;
+  V: TUInt64;
+begin
+  B := StartOffset;
+  for I := 0 to Integer(Count) - 1 do
+  begin
+    V := Context.State[B shr 3];
+    PByteArray(Dest)^[I] := Byte(V shr ((B and 7) * 8));
+    Inc(B);
+  end;
+end;
+
 procedure SHA3Final(var Context: TCnSHA3Context; var Digest: TCnSHA3GeneralDigest); overload;
 begin
   if Context.BlockLen = 0 then        // 避免 Final 后再次 Final 时 BlockLen - 1 下标越界
@@ -1481,7 +1512,7 @@ begin
   Context.Block[Context.Index] := 6;
   Context.Block[Context.BlockLen - 1] := Context.Block[Context.BlockLen - 1] or $80;
   SHA3_Transform(Context);
-  Move(Context.State[0], Digest[0], Context.DigestLen);
+  SHA3StateToBytes(Context, 0, Context.DigestLen, @Digest[0]);
   MemorySafeZero(@Context, SizeOf(Context));
 end;
 
@@ -1498,7 +1529,7 @@ begin
 
   SetLength(Digest, Context.DigestLen);
   if Context.DigestLen <= Context.BlockLen then
-    Move(Context.State[0], Digest[0], Context.DigestLen)
+    SHA3StateToBytes(Context, 0, Context.DigestLen, @Digest[0])
   else
   begin
     DL := Context.DigestLen;
@@ -1506,7 +1537,7 @@ begin
 
     while DL >= Context.BlockLen do
     begin
-      Move(Context.State[0], Digest[Idx], Context.BlockLen);
+      SHA3StateToBytes(Context, 0, Context.BlockLen, @Digest[Idx]);
       Inc(Idx, Context.BlockLen);
       Dec(DL, Context.BlockLen);
 
@@ -1518,7 +1549,7 @@ begin
     end;
 
     if DL > 0 then
-      Move(Context.State[0], Digest[Idx], DL);
+      SHA3StateToBytes(Context, 0, DL, @Digest[Idx]);
   end;
   MemorySafeZero(@Context, SizeOf(Context));
 end;
@@ -1574,7 +1605,7 @@ begin
       BytesToCopy := DL;
 
     // 从状态中提取数据
-    Move(PByteArray(@Context.State[0])[Context.SqueezeCount], Result[Idx], BytesToCopy);
+    SHA3StateToBytes(Context, Context.SqueezeCount, BytesToCopy, @Result[Idx]);
 
     // 更新计数器和指针
     Inc(Context.SqueezeCount, BytesToCopy);
@@ -2192,46 +2223,59 @@ var
   CancelCalc: Boolean;
   Context: TCnSHA3Context;
 begin
+  FillChar(D, SizeOf(D), 0);
   Result := False;
   Size := Stream.Size;
   SavePos := Stream.Position;
   TotalBytes := 0;
   CancelCalc := False;
   SHA3Init(Context, SHA3Type);
-  if Size = 0 then
-  begin
-    SHA3Final(Context, D);
-    Result := True;
-    Exit;
-  end;
-  if Size < BufSize then
-    BufLen := Size
-  else
-    BufLen := BufSize;
-
-  GetMem(Buf, BufLen);
   try
-    Stream.Position := 0;
-    repeat
-      ReadBytes := Stream.Read(Buf^, BufLen);
-      if ReadBytes <> 0 then
-      begin
-        Inc(TotalBytes, ReadBytes);
-        SHA3Update(Context, Buf, ReadBytes);
+    if Size = 0 then
+    begin
+      SHA3Final(Context, D);
+      Result := True;
+      Exit;
+    end;
+    if Size < BufSize then
+      BufLen := Size
+    else
+      BufLen := BufSize;
 
-        if Assigned(CallBack) then
+  {$IFDEF COMPILER5}
+    CnGetMem(Buf, BufLen);
+  {$ELSE}
+    GetMem(Buf, BufLen);
+  {$ENDIF}
+    try
+      Stream.Position := 0;
+      repeat
+        ReadBytes := Stream.Read(Buf^, BufLen);
+        if ReadBytes <> 0 then
         begin
-          CallBack(Size, TotalBytes, CancelCalc);
-          if CancelCalc then
-            Exit;
+          Inc(TotalBytes, ReadBytes);
+          SHA3Update(Context, Buf, ReadBytes);
+
+          if Assigned(CallBack) then
+          begin
+            CallBack(Size, TotalBytes, CancelCalc);
+            if CancelCalc then
+              Exit;
+          end;
         end;
-      end;
-    until (ReadBytes = 0) or (TotalBytes = Size);
-    SHA3Final(Context, D);
-    Result := True;
+      until (ReadBytes = 0) or (TotalBytes = Size);
+      SHA3Final(Context, D);
+      Result := True;
+    finally
+  {$IFDEF COMPILER5}
+      CnFreeMem(Buf);
+  {$ELSE}
+      FreeMem(Buf, BufLen);
+  {$ENDIF}
+      Stream.Position := SavePos;
+    end;
   finally
-    FreeMem(Buf, BufLen);
-    Stream.Position := SavePos;
+    MemorySafeZero(@Context, SizeOf(Context));
   end;
 end;
 
@@ -2249,46 +2293,59 @@ var
   CancelCalc: Boolean;
   Context: TCnSHA3Context;
 begin
+  D := nil;
   Result := False;
   Size := Stream.Size;
   SavePos := Stream.Position;
   TotalBytes := 0;
   CancelCalc := False;
   SHA3Init(Context, SHA3Type, DigestByteLength);
-  if Size = 0 then
-  begin
-    SHA3Final(Context, D);
-    Result := True;
-    Exit;
-  end;
-  if Size < BufSize then
-    BufLen := Size
-  else
-    BufLen := BufSize;
-
-  GetMem(Buf, BufLen);
   try
-    Stream.Position := 0;
-    repeat
-      ReadBytes := Stream.Read(Buf^, BufLen);
-      if ReadBytes <> 0 then
-      begin
-        Inc(TotalBytes, ReadBytes);
-        SHA3Update(Context, Buf, ReadBytes);
+    if Size = 0 then
+    begin
+      SHA3Final(Context, D);
+      Result := True;
+      Exit;
+    end;
+    if Size < BufSize then
+      BufLen := Size
+    else
+      BufLen := BufSize;
 
-        if Assigned(CallBack) then
+  {$IFDEF COMPILER5}
+    CnGetMem(Buf, BufLen);
+  {$ELSE}
+    GetMem(Buf, BufLen);
+  {$ENDIF}
+    try
+      Stream.Position := 0;
+      repeat
+        ReadBytes := Stream.Read(Buf^, BufLen);
+        if ReadBytes <> 0 then
         begin
-          CallBack(Size, TotalBytes, CancelCalc);
-          if CancelCalc then
-            Exit;
+          Inc(TotalBytes, ReadBytes);
+          SHA3Update(Context, Buf, ReadBytes);
+
+          if Assigned(CallBack) then
+          begin
+            CallBack(Size, TotalBytes, CancelCalc);
+            if CancelCalc then
+              Exit;
+          end;
         end;
-      end;
-    until (ReadBytes = 0) or (TotalBytes = Size);
-    SHA3Final(Context, D);
-    Result := True;
+      until (ReadBytes = 0) or (TotalBytes = Size);
+      SHA3Final(Context, D);
+      Result := True;
+    finally
+  {$IFDEF COMPILER5}
+      CnFreeMem(Buf);
+  {$ELSE}
+      FreeMem(Buf, BufLen);
+  {$ENDIF}
+      Stream.Position := SavePos;
+    end;
   finally
-    FreeMem(Buf, BufLen);
-    Stream.Position := SavePos;
+    MemorySafeZero(@Context, SizeOf(Context));
   end;
 end;
 
@@ -2344,37 +2401,6 @@ function SHAKE256Stream(Stream: TStream; DigestByteLength: Cardinal;
   CallBack: TCnSHA3CalcProgressFunc): TBytes;
 begin
   InternalSHA3Stream(Stream, CN_CRYPTO_STREAM_BUF_SIZE, stSHAKE256, DigestByteLength, Result, CallBack);
-end;
-
-function FileSizeIsLargeThanMaxOrCanNotMap(const AFileName: string; out IsEmpty: Boolean): Boolean;
-{$IFDEF MSWINDOWS}
-var
-  H: THandle;
-  Info: BY_HANDLE_FILE_INFORMATION;
-  Rec: Int64Rec;
-{$ENDIF}
-begin
-{$IFDEF MSWINDOWS}
-  Result := False;
-  IsEmpty := False;
-  H := CreateFile(PChar(AFileName), GENERIC_READ, FILE_SHARE_READ, nil,
-    OPEN_EXISTING, 0, 0);
-  if H = INVALID_HANDLE_VALUE then
-    Exit;
-  try
-    if not GetFileInformationByHandle(H, Info) then
-      Exit;
-  finally
-    CloseHandle(H);
-  end;
-  Rec.Lo := Info.nFileSizeLow;
-  Rec.Hi := Info.nFileSizeHigh;
-  Result := (Rec.Hi > 0) or (Rec.Lo > CN_CRYPTO_MAX_FILE_SIZE_MAPPING);
-  IsEmpty := (Rec.Hi = 0) and (Rec.Lo = 0);
-{$ELSE}
-  Result := True; // 非 Windows 平台返回 True，表示不 Mapping
-  IsEmpty := False;
-{$ENDIF}
 end;
 
 function InternalSHA3File(const FileName: string; SHA3Type: TSHA3Type;
@@ -2439,7 +2465,9 @@ begin
       finally
         CloseHandle(FileHandle);
       end;
-    end;
+    end
+    else
+      raise EFOpenError.CreateFmt(SCnErrorOpenFileFmt, [FileName, SysErrorMessage(GetLastError)]);
     SHA3Final(Context, Result);
 {$ENDIF}
   end;

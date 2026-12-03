@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -18,38 +19,13 @@
 {                                                                              }
 {******************************************************************************}
 
-{******************************************************************************}
-{                                                                              }
-{                                 MD5 Message-Digest for Delphi 4              }
-{                                                                              }
-{                                 Delphi 4 Unit implementing the               }
-{                      RSA Data Security, Inc. MD5 Message-Digest Algorithm    }
-{                                                                              }
-{                          Implementation of Ronald L. Rivest's RFC 1321       }
-{                                                                              }
-{                      Copyright ?1997-1999 Medienagentur Fichtner & Meyer     }
-{                                  Written by Matthias Fichtner                }
-{                                                                              }
-{ -----------------------------------------------------------------------------}
-{        See RFC 1321 for RSA Data Security's copyright and license notice!    }
-{ -----------------------------------------------------------------------------}
-{        The latest release of md5.pas will always be available from           }
-{        the distribution site at: http://www.fichtner.net/delphi/md5/         }
-{ -----------------------------------------------------------------------------}
-{                       Please send questions, bug reports and suggestions     }
-{                      regarding this code to: mfichtner@fichtner-meyer.com    }
-{ -----------------------------------------------------------------------------}
-{                        This code is provided "as is" without express or      }
-{                     implied warranty of any kind. Use it at your own risk.   }
-{******************************************************************************}
-
 unit CnMD5;
 {* |<PRE>
 ================================================================================
 * 软件名称：开发包基础库
 * 单元名称：MD5 杂凑算法实现单元
 * 单元作者：何清（QSoft） hq.com@263.net; http://qsoft.51.net
-*           基于 Ronald L. Rivest 的 MD5.pas 改写，保留原始声明
+*           部分基于 Ronald L. Rivest 的 MD5.pas 改写并补充大量功能。
 * 备    注：本单元实现了 MD5 杂凑算法及对应的 HMAC 算法。
 *           注意，因 MD5 算法本身已不再安全，本单元除必要的外部要求场合外，不建议使用。
 * 开发平台：PWin2000Pro + Delphi 5.0
@@ -62,7 +38,7 @@ unit CnMD5;
 *           2014.11.14 V1.2
 *               汇编切换至 Pascal 以支持跨平台
 *           2003.09.18 V1.1
-*               好不容易找到了该单元原作者的版权声明
+*               好不容易找到了该单元原作者
 *           2003.09.18 V1.0
 *               创建单元
 ================================================================================
@@ -159,7 +135,7 @@ function MD5StringA(const Str: AnsiString): TCnMD5Digest;
 
 function MD5StringW(const Str: WideString): TCnMD5Digest;
 {* 对 WideString 类型字符串进行转换并进行 MD5 计算。
-   计算前 Windows 下会调用 WideCharToMultyByte 转换为 AnsiString 类型，
+   计算前 Windows 下会调用 WideCharToMultiByte 转换为 AnsiString 类型，
    其他平台会直接转换为 AnsiString 类型，再进行计算。
 
    参数：
@@ -302,6 +278,9 @@ function MD5HmacBytes(const Key: TBytes; const Data: TBytes): TCnMD5Digest;
 }
 
 implementation
+
+uses
+  CnFileUtils;
 
 const
   HMAC_MD5_BLOCK_SIZE_BYTE = 64;
@@ -563,13 +542,21 @@ var
 {$ENDIF}
 begin
 {$IFDEF MSWINDOWS}
+{$IFDEF COMPILER5}
+  CnGetMem(pContent, CharLength * SizeOf(WideChar));
+{$ELSE}
   GetMem(pContent, CharLength * SizeOf(WideChar));
+{$ENDIF}
   try
     iLen := WideCharToMultiByte(0, 0, Input, CharLength, // 代码页默认用 0
       PAnsiChar(pContent), CharLength * SizeOf(WideChar), nil, nil);
     MD5Update(Context, pContent, iLen);
   finally
+{$IFDEF COMPILER5}
+    CnFreeMem(pContent);
+{$ELSE}
     FreeMem(pContent);
+{$ENDIF}
   end;
 {$ELSE}  // MacOS 下直接把 UnicodeString 转成 AnsiString 计算，不支持非 Windows 非 Unicode 平台
   S := StrNew(Input);
@@ -609,43 +596,56 @@ var
   SavePos: Int64;
   CancelCalc: Boolean;
 begin
+  FillChar(D, SizeOf(D), 0);
   Result := False;
   Size := Stream.Size;
   SavePos := Stream.Position;
   TotalBytes := 0;
   CancelCalc := False;
   MD5Init(Context);
-  if Size = 0 then
-  begin
-    MD5Final(Context, D);
-    Result := True;
-    Exit;
-  end;
-  if Size < BufSize then
-    BufLen := Size
-  else
-    BufLen := BufSize;
-  GetMem(Buf, BufLen);
   try
-    Stream.Position := 0;
-    repeat
-      ReadBytes := Stream.Read(Buf^, BufLen);
-      if ReadBytes <> 0 then
-      begin
-        Inc(TotalBytes, ReadBytes);
-        MD5Update(Context, Buf, ReadBytes);
-        if Assigned(CallBack) then
+    if Size = 0 then
+    begin
+      MD5Final(Context, D);
+      Result := True;
+      Exit;
+    end;
+    if Size < BufSize then
+      BufLen := Size
+    else
+      BufLen := BufSize;
+  {$IFDEF COMPILER5}
+    CnGetMem(Buf, BufLen);
+  {$ELSE}
+    GetMem(Buf, BufLen);
+  {$ENDIF}
+    try
+      Stream.Position := 0;
+      repeat
+        ReadBytes := Stream.Read(Buf^, BufLen);
+        if ReadBytes <> 0 then
         begin
-          CallBack(Size, TotalBytes, CancelCalc);
-          if CancelCalc then Exit;
+          Inc(TotalBytes, ReadBytes);
+          MD5Update(Context, Buf, ReadBytes);
+          if Assigned(CallBack) then
+          begin
+            CallBack(Size, TotalBytes, CancelCalc);
+            if CancelCalc then Exit;
+          end;
         end;
-      end;
-    until (ReadBytes = 0) or (TotalBytes = Size);
-    MD5Final(Context, D);
-    Result := True;
+      until (ReadBytes = 0) or (TotalBytes = Size);
+      MD5Final(Context, D);
+      Result := True;
+    finally
+  {$IFDEF COMPILER5}
+      CnFreeMem(Buf);
+  {$ELSE}
+      FreeMem(Buf, BufLen);
+  {$ENDIF}
+      Stream.Position := SavePos;
+    end;
   finally
-    FreeMem(Buf, BufLen);
-    Stream.Position := SavePos;
+    MemorySafeZero(@Context, SizeOf(Context));
   end;
 end;
 
@@ -721,34 +721,6 @@ begin
   MD5Final(Context, Result);
 end;
 
-function FileSizeIsLargeThanMaxOrCanNotMap(const FileName: string; out IsEmpty: Boolean): Boolean;
-{$IFDEF MSWINDOWS}
-var
-  H: THandle;
-  Info: BY_HANDLE_FILE_INFORMATION;
-  Rec : Int64Rec;
-{$ENDIF}
-begin
-{$IFDEF MSWINDOWS}
-  Result := False;
-  IsEmpty := False;
-  H := CreateFile(PChar(FileName), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, 0, 0);
-  if H = INVALID_HANDLE_VALUE then Exit;
-  try
-    if not GetFileInformationByHandle(H, Info) then Exit;
-  finally
-    CloseHandle(H);
-  end;
-  Rec.Lo := Info.nFileSizeLow;
-  Rec.Hi := Info.nFileSizeHigh;
-  Result := (Rec.Hi > 0) or (Rec.Lo > CN_CRYPTO_MAX_FILE_SIZE_MAPPING);
-  IsEmpty := (Rec.Hi = 0) and (Rec.Lo = 0);
-{$ELSE}
-  Result := True; // 非 Windows 平台返回 True，表示不 Mapping
-  IsEmpty := False;
-{$ENDIF}
-end;
-
 // 对指定文件内容进行 MD5 计算
 function MD5File(const FileName: string;
   CallBack: TCnMD5CalcProgressFunc): TCnMD5Digest;
@@ -812,7 +784,9 @@ begin
       finally
         CloseHandle(FileHandle);
       end;
-    end;
+    end
+    else
+      raise EFOpenError.CreateFmt(SCnErrorOpenFileFmt, [FileName, SysErrorMessage(GetLastError)]);
     MD5Final(Context, Result);
 {$ENDIF}
   end;

@@ -1,4 +1,5 @@
 {******************************************************************************}
+{                                                                              }
 {                       CnPack For Delphi/C++Builder                           }
 {                     中国人自己的开放源码第三方开发包                         }
 {                   (C)Copyright 2001-2026 CnPack 开发组                       }
@@ -30,7 +31,12 @@ unit CnPemUtils;
 * 开发平台：WinXP + Delphi 5.0
 * 兼容测试：暂未进行
 * 本 地 化：该单元无需本地化处理
-* 修改记录：2026.04.05 V1.8
+* 修改记录：2026.10.24 V1.10
+*               修正加载加密 PEM 段时未清空输出流导致解密结果与旧内容拼接的问题
+*           2026.10.16 V1.9
+*               默认摘要算法改为 SHA256；读取路径自动探测 MD5/SHA256 摘要；
+*               ckeDES 保留兼容使用，文档标注其弱密钥风险
+*           2026.04.05 V1.8
 *               增强部分安全性
 *           2026.03.24 V1.7
 *               特定版本的编译器 TStringList 写 Stream 会带 BOM 且无法控制，换实现
@@ -85,13 +91,15 @@ type
 
   TCnKeyEncryptMethod = (ckeNone, ckeDES, cke3DES, ckeAES128, ckeAES192, ckeAES256,
     ckeSM4);
-  {* PEM 格式支持的加密类型}
+  {* PEM 格式支持的加密类型。
+     注意：ckeDES 仅 56 位密钥，强度不足易被暴力破解，仅为与旧版 openssl 兼容保留，
+     新文件建议选用 AES 系列算法。}
 
 // ======================= PEM 文件读写函数，支持加解密 ========================
 
 function LoadPemFileToMemory(const FileName: string; const ExpectHead: string;
   const ExpectTail: string; MemoryStream: TMemoryStream; const Password: string = '';
-  KeyHashMethod: TCnKeyHashMethod = ckhMd5): Boolean;
+  KeyHashMethod: TCnKeyHashMethod = ckhSha256): Boolean;
 {* 从 PEM 格式编码的文件中验证指定头尾后读入实际内容并解密进行 Base64 解码。
 
    参数：
@@ -107,7 +115,7 @@ function LoadPemFileToMemory(const FileName: string; const ExpectHead: string;
 
 function LoadPemStreamToMemory(Stream: TStream; const ExpectHead: string;
   const ExpectTail: string; MemoryStream: TMemoryStream; const Password: string = '';
-  KeyHashMethod: TCnKeyHashMethod = ckhMd5): Boolean;
+  KeyHashMethod: TCnKeyHashMethod = ckhSha256): Boolean;
 {* 从 PEM 格式编码的流中验证指定头尾后读入实际内容并解密进行 Base64 解码。
 
    参数：
@@ -123,7 +131,7 @@ function LoadPemStreamToMemory(Stream: TStream; const ExpectHead: string;
 
 function SaveMemoryToPemFile(const FileName: string; const Head: string; const Tail: string;
   MemoryStream: TMemoryStream; KeyEncryptMethod: TCnKeyEncryptMethod = ckeNone;
-  KeyHashMethod: TCnKeyHashMethod = ckhMd5; const Password: string = ''; Append: Boolean = False): Boolean;
+  KeyHashMethod: TCnKeyHashMethod = ckhSha256; const Password: string = ''; Append: Boolean = False): Boolean;
 {* 将流的内容进行 Base64 编码后加密分行并补上头尾再写入文件，Append 为 True 时表示追加。
 
    参数：
@@ -141,7 +149,7 @@ function SaveMemoryToPemFile(const FileName: string; const Head: string; const T
 
 function SaveMemoryToPemStream(Stream: TStream; const Head: string; const Tail: string;
   MemoryStream: TMemoryStream; KeyEncryptMethod: TCnKeyEncryptMethod = ckeNone;
-  KeyHashMethod: TCnKeyHashMethod = ckhMd5; const Password: string = ''; Append: Boolean = False): Boolean;
+  KeyHashMethod: TCnKeyHashMethod = ckhSha256; const Password: string = ''; Append: Boolean = False): Boolean;
 {* 将流的内容进行 Base64 编码后加密分行并补上头尾再写入流，Append 为 True 时表示追加。
 
    参数：
@@ -444,12 +452,14 @@ end;
 function AddPKCS1Padding(PaddingType, BlockSize: Integer; Data: Pointer;
   DataByteLen: Integer; OutStream: TStream): Boolean;
 var
-  I: Integer;
-  B, F: Byte;
+  I, F: Integer;
+  B: Byte;
   RandBuf: TBytes;
 begin
   Result := False;
-  if (Data = nil) or (DataByteLen <= 0) then
+  if (OutStream = nil) or (Data = nil) or (DataByteLen <= 0) then
+    Exit;
+  if (DataByteLen > 0) and (Data = nil) then
     Exit;
 
   // 不足以填充
@@ -496,7 +506,8 @@ begin
 
   B := 0;
   OutStream.Write(B, 1);
-  OutStream.Write(Data^, DataByteLen);
+  if DataByteLen > 0 then
+    OutStream.Write(Data^, DataByteLen);
   Result := True;
 end;
 
@@ -622,13 +633,22 @@ begin
       Exit;
 
     Len := Stream.Size - L;
+{$IFDEF COMPILER5}
+    Mem := CnGetMemory(Len);
+{$ELSE}
     Mem := GetMemory(Len);
+{$ENDIF}
+
     if Mem <> nil then
     begin
       Move(Stream.Memory^, Mem^, Len);
       Stream.Clear;
       Stream.Write(Mem^, Len);
+{$IFDEF COMPILER5}
+      CnFreeMemory(Mem);
+{$ELSE}
       FreeMemory(Mem);
+{$ENDIF}
       Result := True;
     end;
   end;
@@ -773,9 +793,7 @@ begin
   if R = 0 then
     R := R + BlockSize;
 
-  // 使用密码学安全随机数填充，符合 ISO/IEC 9797-1 标准
-  // 修复原代码使用 FillChar 全填 0 使加密结果具有确定性特征的问题
-  SetLength(RandBuf, R);
+  // ISO10126 除末字节外的填充字节为随机数据，末字节记录填充长度
   RandBuf := CnRandomBytes(R);    // 生成安全随机字节
   RandBuf[R - 1] := R;            // 最后一个字节记录填充长度
   Stream.Position := Stream.Size;
@@ -783,14 +801,30 @@ begin
 end;
 
 function RemoveISO10126Padding(Stream: TMemoryStream): Boolean;
+var
+  L: Byte;
 begin
-  Result := RemovePKCS7Padding(Stream); // 行为等同，可直接调用
+  Result := False;
+  if Stream.Size < 1 then
+    Exit;
+
+  Stream.Position := Stream.Size - 1;
+  Stream.Read(L, 1);
+
+  // ISO10126 只以末字节记录长度，前面的填充字节是任意数据，不可按 PKCS7 校验
+  if (L < 1) or (L > CN_PKCS7_BLOCK_SIZE) or (Stream.Size < L) then
+    Exit;
+
+  Stream.Size := Stream.Size - L;
+  Stream.Position := Stream.Size;
+  Result := True;
 end;
 
 function StrAddISO10126Padding(const Str: AnsiString; BlockSize: Integer): AnsiString;
 var
-  I, L: Integer;
+  L: Integer;
   R: Byte;
+  RandBuf: TBytes;
 begin
   L := Length(Str);
   R := L mod BlockSize;
@@ -798,27 +832,39 @@ begin
   if R = 0 then
     R := R + BlockSize;
 
+  // 与流版本一致：填充字节随机，末字节为长度
+  RandBuf := CnRandomBytes(R);
+  RandBuf[R - 1] := R;
+
   SetLength(Result, L + R);
   if L > 0 then
     Move(Str[1], Result[1], L);
-
-  if R > 1 then
-  begin
-    for I := 1 to R - 1 do
-      Result[L + I] := #0;
-  end;
-  Result[L + R] := AnsiChar(R);
+  Move(RandBuf[0], Result[L + 1], R);
 end;
 
 function StrRemoveISO10126Padding(const Str: AnsiString): AnsiString;
+var
+  L: Integer;
+  V: Byte;
 begin
-  Result := StrRemovePKCS7Padding(Str); // 行为等同，可直接调用
+  Result := Str;
+  if Result = '' then
+    Exit;
+
+  L := Length(Result);
+  V := Ord(Result[L]);
+  if (V < 1) or (V > CN_PKCS7_BLOCK_SIZE) or (V > L) then
+    Exit;
+
+  // ISO10126 前面的填充字节是随机数据，只按末字节长度去除
+  Delete(Result, L - V + 1, V);
 end;
 
 procedure BytesAddISO10126Padding(var Data: TBytes; BlockSize: Integer);
 var
   R: Byte;
-  L, I: Integer;
+  L: Integer;
+  RandBuf: TBytes;
 begin
   L := Length(Data);
   R := L mod BlockSize;
@@ -826,18 +872,28 @@ begin
   if R = 0 then
     R := R + BlockSize;
 
+  RandBuf := CnRandomBytes(R);
+  RandBuf[R - 1] := R;
+
   SetLength(Data, L + R);
-  if R > 1 then
-  begin
-    for I := 0 to R - 2 do
-      Data[L + I] := 0;
-  end;
-  Data[L - 1 + R] := R;
+  Move(RandBuf[0], Data[L], R);
 end;
 
 function BytesRemoveISO10126Padding(var Data: TBytes): Boolean;
+var
+  L, V: Integer;
 begin
-  Result := BytesRemovePKCS7Padding(Data); // 行为等同，可直接调用
+  Result := False;
+  L := Length(Data);
+  if L = 0 then
+    Exit;
+
+  V := Ord(Data[L - 1]);
+  if (V < 1) or (V > CN_PKCS7_BLOCK_SIZE) or (V > L) then
+    Exit;
+
+  SetLength(Data, L - V);
+  Result := True;
 end;
 
 function EncryptPemStream(KeyHash: TCnKeyHashMethod; KeyEncrypt: TCnKeyEncryptMethod;
@@ -960,7 +1016,7 @@ function DecryptPemString(const S, M1, M2, HexIv, Password: string; Stream: TMem
   KeyHash: TCnKeyHashMethod): Boolean;
 var
   DS: TMemoryStream;
-  Keys: array[0..31] of Byte; // 最长的 Key 也只有 32 字节
+  Keys: array[0..31] of Byte; // 最长的 Key 也只是 32 字节
   AESKey128: TCnAESKey128;
   AESKey192: TCnAESKey192;
   AESKey256: TCnAESKey256;
@@ -971,6 +1027,8 @@ var
   DesIv: TCnDESIv;
   Sm4Key: TCnSM4Key;
   Sm4Iv: TCnSM4Iv;
+  TryHash: TCnKeyHashMethod;
+  TryIndex: Integer;
 begin
   Result := False;
   DS := nil;
@@ -983,90 +1041,105 @@ begin
     if ECN_BASE64_OK <> Base64Decode(S, DS, False) then
       Exit;
 
-    DS.Position := 0;
     SetLength(IvStr, HexToData(HexIv));
     if Length(IvStr) > 0 then
       HexToData(HexIv, @IvStr[1]);
 
-    // 根据密码明文与 Salt 以及 Hash 算法计算出加解密的 Key
-    FillChar(Keys[0], SizeOf(Keys), 0);
-    if KeyHash = ckhMd5 then
+    // DEK-Info 头部不记录摘要算法，先按调用方指定的摘要派生密钥尝试解密，
+    // PKCS7 补位验证失败后自动换另一种摘要重试。这样 openssl 1.x/LibreSSL
+    // 默认 MD5 与 3.x 默认 SHA256 加密的文件均无需显式指定即可读取。
+    for TryIndex := 0 to 1 do
     begin
-      if not CnGetDeriveKey(AnsiString(Password), IvStr, @Keys[0], SizeOf(Keys)) then
-        Exit;
-    end
-    else if KeyHash = ckhSha256 then
-    begin
-      if not CnGetDeriveKey(AnsiString(Password), IvStr, @Keys[0], SizeOf(Keys), ckdSha256) then
-        Exit;
-    end
-    else
-      Exit;
+      if TryIndex = 0 then
+        TryHash := KeyHash
+      else if KeyHash = ckhMd5 then
+        TryHash := ckhSha256
+      else
+        TryHash := ckhMd5;
 
-    FillChar(AesIv[0], SizeOf(TCnAESBuffer), 0);
-    FillChar(DesIv[0], SizeOf(TCnDESIv), 0);
-    FillChar(Sm4Iv[0], SizeOf(TCnSM4Iv), 0);
+      FillChar(Keys[0], SizeOf(Keys), 0);
+      if TryHash = ckhMd5 then
+      begin
+        if not CnGetDeriveKey(AnsiString(Password), IvStr, @Keys[0], SizeOf(Keys)) then
+          Continue;
+      end
+      else
+      begin
+        if not CnGetDeriveKey(AnsiString(Password), IvStr, @Keys[0], SizeOf(Keys),
+          ckdSha256) then
+          Continue;
+      end;
 
-    // DS 中是密文，要解到 Stream 中
-    if (M1 = ENC_TYPE_AES256) and (M2 = ENC_BLOCK_CBC) then
-    begin
-      // 解开 AES-256-CBC 加密的密文
-      Move(Keys[0], AESKey256[0], SizeOf(TCnAESKey256));
-      Move(IvStr[1], AesIv[0], Min(SizeOf(TCnAESBuffer), Length(IvStr)));
+      FillChar(AesIv[0], SizeOf(TCnAESBuffer), 0);
+      FillChar(DesIv[0], SizeOf(TCnDESIv), 0);
+      FillChar(Sm4Iv[0], SizeOf(TCnSM4Iv), 0);
 
-      DecryptAES256StreamCBC(DS, DS.Size, AESKey256, AesIv, Stream);
-      if RemovePKCS7Padding(Stream) then
-        Result := True;
-    end
-    else if (M1 = ENC_TYPE_AES192) and (M2 = ENC_BLOCK_CBC) then
-    begin
-      // 解开 AES-192-CBC 加密的密文
-      Move(Keys[0], AESKey192[0], SizeOf(TCnAESKey192));
-      Move(IvStr[1], AesIv[0], Min(SizeOf(TCnAESBuffer), Length(IvStr)));
+      DS.Position := 0;
+      if TryIndex > 0 then
+      begin
+        // 清掉上一次失败尝试写入的数据再重试
+        Stream.Size := 0;
+        Stream.Position := 0;
+      end;
 
-      DecryptAES192StreamCBC(DS, DS.Size, AESKey192, AesIv, Stream);
-      if RemovePKCS7Padding(Stream) then
-        Result := True;
-    end
-    else if (M1 = ENC_TYPE_AES128) and (M2 = ENC_BLOCK_CBC) then
-    begin
-      // 解开 AES-128-CBC 加密的密文，但 D5 下貌似可能碰到编译器的 Bug 导致出 AV。
-      Move(Keys[0], AESKey128[0], SizeOf(TCnAESKey128));
-      Move(IvStr[1], AesIv[0], Min(SizeOf(TCnAESBuffer), Length(IvStr)));
+      // DS 里是密文，要拆到 Stream 里
+      if (M1 = ENC_TYPE_AES256) and (M2 = ENC_BLOCK_CBC) then
+      begin
+        // 解开 AES-256-CBC 加密的流
+        Move(Keys[0], AESKey256[0], SizeOf(TCnAESKey256));
+        Move(IvStr[1], AesIv[0], Min(SizeOf(TCnAESBuffer), Length(IvStr)));
 
-      DecryptAES128StreamCBC(DS, DS.Size, AESKey128, AesIv, Stream);
-      if RemovePKCS7Padding(Stream) then
-        Result := True;
-    end
-    else if (M1 = ENC_TYPE_DES) and (M2 = ENC_BLOCK_CBC) then
-    begin
-      // 解开 DES-CBC 加密的密文
-      Move(Keys[0], DesKey[0], SizeOf(TCnDESKey));
-      Move(IvStr[1], DesIv[0], Min(SizeOf(TCnDESIv), Length(IvStr)));
+        DecryptAES256StreamCBC(DS, DS.Size, AESKey256, AesIv, Stream);
+        Result := RemovePKCS7Padding(Stream);
+      end
+      else if (M1 = ENC_TYPE_AES192) and (M2 = ENC_BLOCK_CBC) then
+      begin
+        // 解开 AES-192-CBC 加密的流
+        Move(Keys[0], AESKey192[0], SizeOf(TCnAESKey192));
+        Move(IvStr[1], AesIv[0], Min(SizeOf(TCnAESBuffer), Length(IvStr)));
 
-      DESDecryptStreamCBC(DS, DS.Size, DesKey, DesIv, Stream);
-      if RemovePKCS7Padding(Stream) then
-        Result := True;
-    end
-    else if (M1 = ENC_TYPE_3DES) and (M2 = ENC_BLOCK_CBC) then
-    begin
-      // 解开 3DES-CBC 加密的密文
-      Move(Keys[0], Des3Key[0], SizeOf(TCn3DESKey));
-      Move(IvStr[1], DesIv[0], Min(SizeOf(TCn3DESIv), Length(IvStr)));
+        DecryptAES192StreamCBC(DS, DS.Size, AESKey192, AesIv, Stream);
+        Result := RemovePKCS7Padding(Stream);
+      end
+      else if (M1 = ENC_TYPE_AES128) and (M2 = ENC_BLOCK_CBC) then
+      begin
+        // 解开 AES-128-CBC 加密的流
+        Move(Keys[0], AESKey128[0], SizeOf(TCnAESKey128));
+        Move(IvStr[1], AesIv[0], Min(SizeOf(TCnAESBuffer), Length(IvStr)));
 
-      TripleDESDecryptStreamCBC(DS, DS.Size, Des3Key, DesIv, Stream);
-      if RemovePKCS7Padding(Stream) then
-        Result := True;
-    end
-    else if (M1 = ENC_TYPE_SM4) and (M2 = ENC_BLOCK_CBC) then
-    begin
-      // 解开 SM4-CBC 加密的密文
-      Move(Keys[0], Sm4Key[0], SizeOf(TCnSM4Key));
-      Move(IvStr[1], Sm4Iv[0], Min(SizeOf(TCnSM4Iv), Length(IvStr)));
+        DecryptAES128StreamCBC(DS, DS.Size, AESKey128, AesIv, Stream);
+        Result := RemovePKCS7Padding(Stream);
+      end
+      else if (M1 = ENC_TYPE_DES) and (M2 = ENC_BLOCK_CBC) then
+      begin
+        // 解开 DES-CBC 加密的流
+        Move(Keys[0], DesKey[0], SizeOf(TCnDESKey));
+        Move(IvStr[1], DesIv[0], Min(SizeOf(TCnDESIv), Length(IvStr)));
 
-      SM4DecryptStreamCBC(DS, DS.Size, Sm4Key, Sm4Iv, Stream);
-      if RemovePKCS7Padding(Stream) then
-        Result := True;
+        DESDecryptStreamCBC(DS, DS.Size, DesKey, DesIv, Stream);
+        Result := RemovePKCS7Padding(Stream);
+      end
+      else if (M1 = ENC_TYPE_3DES) and (M2 = ENC_BLOCK_CBC) then
+      begin
+        // 解开 3DES-CBC 加密的流
+        Move(Keys[0], Des3Key[0], SizeOf(TCn3DESKey));
+        Move(IvStr[1], DesIv[0], Min(SizeOf(TCn3DESIv), Length(IvStr)));
+
+        TripleDESDecryptStreamCBC(DS, DS.Size, Des3Key, DesIv, Stream);
+        Result := RemovePKCS7Padding(Stream);
+      end
+      else if (M1 = ENC_TYPE_SM4) and (M2 = ENC_BLOCK_CBC) then
+      begin
+        // 解开 SM4-CBC 加密的流
+        Move(Keys[0], Sm4Key[0], SizeOf(TCnSM4Key));
+        Move(IvStr[1], Sm4Iv[0], Min(SizeOf(TCnSM4Iv), Length(IvStr)));
+
+        SM4DecryptStreamCBC(DS, DS.Size, Sm4Key, Sm4Iv, Stream);
+        Result := RemovePKCS7Padding(Stream);
+      end;
+
+      if Result then
+        Break;
     end;
   finally
     DS.Free;
@@ -1186,6 +1259,9 @@ begin
           if not Base64IsStrictText(S) then
             Exit;
 
+          // 输出流先清空再解密写入，否则复用同一 MemoryStream 连续加载多段时
+          // 解密结果会拼接在旧内容之后（与下方未加密分支的 Clear 行为保持一致）
+          MemoryStream.Clear;
           Result := DecryptPemString(S, M1, M2, M3, Password, MemoryStream, KeyHashMethod);
         end
         else // 未加密的，拼凑成 Base64 后解密
