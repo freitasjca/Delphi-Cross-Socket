@@ -1,6 +1,6 @@
 {
   "name": "delphi-cross-socket",
-  "description": "Delphi cross-platform async socket library (IOCP/epoll/kqueue) with HTTP server and OpenSSL 3.x support. Fork of winddriver/Delphi-Cross-Socket that adds only a Boss manifest and the vendored CnPack subset (18 files, byte-identical to cnpack/cnvcl 19d3f72); the code is upstream's (synced to b9d83b58c1ca, 2026-12-03).",
+  "description": "Delphi cross-platform async socket library (IOCP/epoll/kqueue) with HTTP server and OpenSSL 3.x support. Fork of winddriver/Delphi-Cross-Socket that adds only a Boss manifest and the vendored CnPack subset (19 files, byte-identical to cnpack/cnvcl 5c0e4e8); the code is upstream's (synced to b9d83b58c1ca, 2026-12-03).",
   "version": "1.0.20",
   "homepage": "https://github.com/freitasjca/Delphi-Cross-Socket",
   "license": "MIT",
